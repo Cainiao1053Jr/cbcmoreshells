@@ -1,0 +1,175 @@
+任务：
+  1) projectile rack 发射时改成和 torpedo 一样：只继承载具速度在发射轴向上的分量，去掉横向分量；
+  2) FuzedRackedProjectileBlock（挂架方块收到红石直接投放）也改为调用新的函数；
+  3) 确认根目录下 Mixin 导出的 Projectile.class 里到底被改了什么。
+本文件只给方案，未改代码。
+注意：answer10 的 setLaunchVelocity 目前还没写进代码（src 里搜不到），本方案以它为基础一起实现。
+
+======================================================================
+一、Projectile.class（.mixin.out 导出）检查结果
+======================================================================
+用 javap -c -p -v 反编译了根目录的 Projectile.class，逐个看了所有方法和 @MixinMerged 注解。
+
+1. 合并进来的 mixin 只有一个：dev.ryanhcode.sable.mixin.entity.projectile.ProjectileMixin（Sable）
+   合并出来的方法：
+     wrapOperation$fgj000$sable$zeroVelocityBeforeShooting(...)          → 包在 shootFromRotation 里对 shoot 的调用上
+     wrapOperation$fgj000$sable$zeroVelocityBeforeShooting$mixinextras$bridge$33(...)  （MixinExtras 生成的桥接）
+     mixinextras$bridge$shoot$34(Object[])                              （同上）
+     handler$fgj000$sable$shootFromRotation(...)                         → shootFromRotation 的 TAIL
+   没有任何别的 mod 的 handler / redirect / wrap。
+   这两个 handler 的方法体与 Sable 2.0.6 jar 里 ProjectileMixin 的对应方法逐条比对，调用内容完全相同，
+   说明整合包里这部分 Sable 代码和开发环境的 2.0.6 一致。
+
+2. getMovementToShoot(DDDFF)：与原版完全一致
+     new Vec3(x,y,z).normalize().add(random.triangle(0, 0.0172275*inaccuracy) ×3).scale(velocity)
+
+3. shoot(DDDFF)：与原版完全一致，没有任何注入
+     getMovementToShoot → setDeltaMovement → hasImpulse = true → setYRot/setXRot → yRotO/xRotO
+
+4. shootFromRotation：被 Sable 改了两处，只影响"射手是实体"的这条路径（玩家射箭、扔物品等）：
+     - 对内部 shoot 的调用：射手骑在载具上时，把方向向量从载具局部转到世界坐标再调用 shoot；
+     - TAIL：射手若是 LivingEntityMovementExtension（生物），再加上 sable$getInheritedVelocity()。
+   我们的 rack / slider / 鱼雷 / 挂架方块都是直接调 shoot，不经过 shootFromRotation，不受影响。
+
+结论：
+  - 整合包里没有人改 Projectile.shoot，answer10 里"有人 mixin 了 shoot"的推测排除了。
+  - 所以改成 setLaunchVelocity 只是统一了发射入口、方便维护，本身修不了速度叠加；
+    叠加发生在别处，需要按第四节继续查。
+  - 这次的"只保留轴向分量"会去掉横向那部分叠加（如果叠加是在我们之后又加了一次全速度，横向那份仍然会被加回来，
+    见第三节第 5 点），轴向的叠加仍然会存在。
+
+======================================================================
+二、实现方案
+======================================================================
+1) AbstractRackedProjectile 新增 setLaunchVelocity（answer10 的写法，compat 一行换成轴向版）
+   文件：munitions/racked_projectile/AbstractRackedProjectile.java
+   Mth、Vec3 已 import，新增 import com.cainiao1053.cbcmoreshells.CBCMSCompatTransformers;
+
+    /**
+     * Sets the launch motion the way {@link #shoot} does, random spread included, then adds the part of the
+     * launching vehicle's velocity that lies along the launch axis (x, y, z); the sideways part is dropped, so
+     * the projectile keeps the rack's heading. Call it while the projectile is still in plot space, before
+     * addFreshEntity.
+     */
+    public void setLaunchVelocity(double x, double y, double z, float velocity, float inaccuracy) {
+        double deviation = 0.0172275 * (double) inaccuracy;
+        Vec3 motion = new Vec3(x, y, z).normalize()
+            .add(this.random.triangle(0.0, deviation),
+                 this.random.triangle(0.0, deviation),
+                 this.random.triangle(0.0, deviation))
+            .scale(velocity);
+        this.setDeltaMovement(motion);
+        this.hasImpulse = true;
+        double horizontal = motion.horizontalDistance();
+        this.setYRot((float) (Mth.atan2(motion.x, motion.z) * 180.0F / (float) Math.PI));
+        this.setXRot((float) (Mth.atan2(motion.y, horizontal) * 180.0F / (float) Math.PI));
+        CBCMSCompatTransformers.inheritSublevelVelocityAlong(this, new Vec3(x, y, z), 0.1);
+        this.yRotO = this.getYRot();
+        this.xRotO = this.getXRot();
+    }
+
+   说明：
+   - 和鱼雷完全同一套：轴向 = 传入的 (x, y, z)，即发射架几何轴线（不含散布），下限 minSpeedFraction = 0.1，
+     inheritSublevelVelocityAlong 内部会 normalize，并按新速度重设 yRot/xRot。
+   - 不在载具上 / 没装 Sable 时 inheritSublevelVelocityAlong 直接返回，结果与原版 shoot 完全一样。
+   - 所有挂架弹药（火箭、双联火箭、巡飞弹、炸弹、跳弹、深弹、挂架鱼雷）都继承自 AbstractRackedProjectile，
+     没有一个覆写 shoot，加一处即全部生效。
+
+2) MountedProjectileRackContraption 两处调用
+   第 489-493 行（主发射）：
+     - projectile.shoot(vec.x, vec.y, vec.z, initVel, projectile.projectileSpread());
+     - CBCMSCompatTransformers.inheritSublevelVelocity(projectile);
+     + projectile.setLaunchVelocity(vec.x, vec.y, vec.z, initVel, projectile.projectileSpread());
+     （后面的 xRotO / yRotO 两行已在方法内做过，可删可留，留着结果一样）
+   第 565-568 行（multiShoot，双联火箭第二发）：
+     - p.shoot(vec.x, vec.y, vec.z, initVelMag, p.projectileSpread()+0.5f);
+     - CBCMSCompatTransformers.inheritSublevelVelocity(p);
+     + p.setLaunchVelocity(vec.x, vec.y, vec.z, initVelMag, p.projectileSpread()+0.5f);
+   改完后这个文件不再用 CBCMSCompatTransformers，删掉它的 import（编译时确认没有别处用到）。
+
+3) FuzedRackedProjectileBlock.java:221（红石直接投放）
+     - projectile.shoot(initVel.x, initVel.y - 0.1 + getVerticalInitVelRefine(), initVel.z, 0.3f + extraInitVel(), 10f);
+     + projectile.setLaunchVelocity(initVel.x, initVel.y - 0.1 + getVerticalInitVelRefine(), initVel.z, 0.3f + extraInitVel(), 10f);
+   projectile 是 FuzedRackedProjectile（继承 AbstractRackedProjectile），不需要新 import，其它行不变。
+   轴向 = 方块朝向（水平）加一点向下的分量。
+   会走这条路径的弹药（directDrop() 为 true 的方块）：HE/APHE 炸弹、HE/APHE 跳弹、深弹、挂架鱼雷、HE/APHE 单发火箭；
+   巡飞弹、双联火箭 directDrop() 返回 false，不受影响。
+   行为变化：以前这条路径完全不继承载具速度，改后在载具上会带上轴向分量；不在载具上时完全不变。
+
+4) 鱼雷和 package slider（answer10 方案，可以一起做）：
+   AbstractCannonTorpedoProjectile 加同样的 setLaunchVelocity（compat 行同上，轴向版）；
+   AbstractPackageShellProjectile 加 setLaunchVelocity（compat 行用全速度版 inheritSublevelVelocity(this)），
+   对应调用处换成一行。本次只要求 rack，这一步可以等下次一起做。
+
+======================================================================
+三、注意事项和需要你决定的点
+======================================================================
+1. 【需要决定】没有推进的重力弹药（炸弹、跳弹、深弹、挂架鱼雷）从飞机或船上投放时：
+   rack 朝下（或侧向）投放时，载具前进方向的速度是横向分量，会被全部去掉 →
+   炸弹在世界里几乎垂直落下，不再随飞机向前飞，跳弹也没有前冲速度（和 answer9 第四节第 4 点空投鱼雷是同一个问题）。
+   可选：
+   A. 全部按轴向（按你这次的要求，最简单）。
+   B. 在 AbstractRackedProjectile 加一个可覆写的开关【推荐】：
+        public boolean inheritsFullSublevelVelocity() { return false; }
+      setLaunchVelocity 里：
+        if (this.inheritsFullSublevelVelocity()) CBCMSCompatTransformers.inheritSublevelVelocity(this);
+        else CBCMSCompatTransformers.inheritSublevelVelocityAlong(this, new Vec3(x, y, z), 0.1);
+      由火箭类保持轴向（AbstractRackedRocketProjectile / AbstractDualRackedRocketProjectile /
+      AbstractRackedLoiteringRocketProjectile），无推进的弹药覆写为 true（HEBombProjectile、APHEBombProjectile、
+      AbstractBouncingProjectile、AbstractDepthChargeProjectile、AbstractRackedTorpedoProjectile）。
+      调用处不用变。
+
+2. 红石投放的低初速：初速只有 0.3 方块/tick（6 m/s）。载具若沿与朝向相反的方向运动、速度超过 0.3，
+   下限 0.1 会生效：沿轴的世界速度被限制为不低于 0.03，而不是变成负值（不会跟着船往回走）。
+   对船尾向后投深弹这种情况：深弹相对船以"船速 + 0.03"向后离开，不会被船追上，问题不大；
+   但它不再保留船的前进速度。若要保留，同第 1 点选 B，让深弹走全速度。
+
+3. 散布与轴向：红石投放的散布是 10（每轴三角分布偏差约 0.17），实际飞行方向与几何轴线最多差约十度；
+   继承的部分沿几何轴线加，载具越快，合成方向越靠向轴线。
+   rack 的散布小（projectileSpread），影响很小。和鱼雷采用同一选择，保持一致。
+
+4. 竖直分量：水平朝向的 rack 和红石投放会丢掉载具的升沉速度（竖直速度大多在横向分量里）；
+   朝上或朝下的 rack 则保留竖直分量、丢掉水平分量。这是"只保留轴向"本身的结果。
+
+5. 速度叠加问题不会因为这次改动消失（见第一节结论）：
+   - 如果整合包在我们之后又给炮弹加了一次全速度，横向那份仍会被加回来，只是不再是我们加的；
+   - 轴向那份仍是双倍。
+   修叠加需要先找到来源（第四节）。
+
+======================================================================
+四、下一步怎么找叠加的来源
+======================================================================
+Projectile.class 已经排除。mixin.debug.export 只导出"被 mixin 改过的类"，所以 .mixin.out/class 下
+某个类文件"存在"本身就说明它被某个 mod 改过。建议在 .mixin.out/class 下依次看：
+
+  1) 本模组和 CBC 的炮弹类有没有被别的 mod 改：
+       find .mixin.out/class -path "*createbigcannons/munitions*" -o -path "*cbcmoreshells*"
+     重点：rbasamoyai/createbigcannons/munitions/AbstractCannonProjectile.class，
+           com/cainiao1053/cbcmoreshells/munitions/racked_projectile/AbstractRackedProjectile.class 等。
+     本模组只 mixin 了 AbstractBigCannonProjectile（尾迹）、CannonMountPoint、CompatMountPoint、
+     MunitionFuzingRecipe、FilteringBehaviour，出现在别的类上的都是其它 mod 加的。
+  2) 生成实体时：net/minecraft/server/level/ServerLevel.class（addFreshEntity，Sable 的 kick 也在这里）
+  3) 设速度：net/minecraft/world/entity/Entity.class（setDeltaMovement、move、tick 等）
+  每个文件这样列出改它的 mixin：
+       javap -p -v X.class | grep -A1 MixinMerged | grep "mixin="
+  4) Sable 的 kickEntity 在 EntitySubLevelUtil 里，不是 mixin 目标、不会被导出：
+     直接从整合包的 Sable jar 里 javap dev/ryanhcode/sable/api/entity/EntitySubLevelUtil.class，
+     确认它是否仍然只对 AbstractHurtingProjectile 加速度（2.0.6 是这样；第一节第 1 点只证明了 ProjectileMixin 和 2.0.6 一致）。
+  5) 对比测试（answer10 第五节第 3 点）：同一艘匀速船上，CBC 原版大炮和本模组 rack 各打一发比较初速，
+     能区分"只有我们的炮弹被多加"还是"所有炮弹都被多加"。
+
+======================================================================
+五、改动清单
+======================================================================
+  AbstractRackedProjectile.java            + setLaunchVelocity(...)（轴向继承），+ import CBCMSCompatTransformers
+                                           （若第三节第 1 点选 B：+ inheritsFullSublevelVelocity()）
+  MountedProjectileRackContraption.java    第 489、565 行两处 shoot + inherit → setLaunchVelocity；删多余 import
+  FuzedRackedProjectileBlock.java          第 221 行 shoot → setLaunchVelocity
+  （选 B 时）HEBombProjectile / APHEBombProjectile / AbstractBouncingProjectile /
+             AbstractDepthChargeProjectile / AbstractRackedTorpedoProjectile  覆写为 true
+  （可选，answer10）AbstractCannonTorpedoProjectile / AbstractPackageShellProjectile 及其调用处
+  CBCMSCompatTransformers / CBCMSSableCompat：不改（复用现有 inheritSublevelVelocityAlong）
+
+需要你决定：
+  1) 重力弹药是否走全速度继承（第三节第 1 点，A 或 B，推荐 B）；
+  2) 鱼雷和 slider 的 setLaunchVelocity 是否这次一起做。
