@@ -1,6 +1,8 @@
-经过检查，速度的叠加就发生在项目依赖里的某一处位置
-在项目依赖中的内容测试时就已经有速度叠加
-检查entityKick或者别的内容，找不到就算了
-降级的处理方法就是直接移除package slider的速度叠加
-然后在处理torpedo tube和projectile rack的时候在发射管的横向方向叠加速度投影的反向以抵消
-先给找问题，不改代码，写入answer12.txt
+目前只做降级，不根据cbc的配置做变化
+现在找到问题了，就不需要让setLauncherVelocity做完整的发射链路
+发射依然用shoot，setLauncherVelocity用于切掉横向速度
+package slider则直接移除cbcms之前加的速度叠加
+重力弹继承完整的速度，对于projectile rack而言，需要在炮弹具体的类里面用一个boolean方法获取是否保留全速
+重力弹保留，其余的不保留
+torpedo tube则是全部切掉横向速度
+先给方案，不改代码，写入answer13.txt
