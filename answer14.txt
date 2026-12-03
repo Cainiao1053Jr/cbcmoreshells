@@ -1,0 +1,259 @@
+任务：
+  1) 把旧大版本（cbcms-old.jar，0.3.7-1.20.1 Forge）里板岩合金（slate steel）的方块、物品和粗矿移植到新版，
+     旧版做了什么就移植什么，不添加旧版没有的东西；
+  2) 把旧版 AbstractCannonTorpedoProjectile 里鱼雷在水中的尾迹粒子移植到新版。
+本文件只给方案，未改代码。
+
+检查方法：解包 cbcms-old.jar，javap 反编译相关类（SRG 名用本机 1.20.1 的 mcp_config + client_mappings 换成官方名），
+逐个文件和新版 src/main 对比。
+
+======================================================================
+一、板岩合金：旧版到底有什么
+======================================================================
+旧版里与 slate_steel 有关的全部内容（jar 里所有含 slate_steel 的文件都列在这里）：
+
+  方块  cbcmoreshells:slate_steel_block        （类 blocks/slate_steel_block/SlateSteelBlock）
+  物品  cbcmoreshells:slate_steel_ingot        （普通 Item）
+  物品  cbcmoreshells:raw_slate_steel          （普通 Item，即"粗矿"；旧版只有这个物品，没有矿石方块、没有世界生成）
+
+  注：旧版里所有带 slate_alloy 字样的大炮方块（slate_alloy_dual_cannon_* 等）新版已经全部有了，
+      资源文件逐一对比无缺失，不在本次范围。
+
+1. SlateSteelBlock（反编译）
+     public class SlateSteelBlock extends Block {
+         public SlateSteelBlock(Properties p) { super(p); }
+         @Override public boolean isFlammable(BlockState s, BlockGetter l, BlockPos p, Direction d) { return true; }
+         @Override public int getFlammability(BlockState s, BlockGetter l, BlockPos p, Direction d) { return 15; }
+         @Override public int getFireSpreadSpeed(BlockState s, BlockGetter l, BlockPos p, Direction d) { return 4; }
+     }
+   （旧版就是这样：可燃，可燃性 15，火焰蔓延速度 4。按"旧版做了什么就移植什么"原样保留。）
+
+2. 方块注册（旧版 CBCMSBlocks，反编译 + 映射）
+     public static final BlockEntry<SlateSteelBlock> SLATE_STEEL_BLOCK = REGISTRATE
+         .block("slate_steel_block", SlateSteelBlock::new)
+         .initialProperties(SharedProperties::stone)
+         .properties(p -> p.mapColor(MapColor.DEEPSLATE)
+                           .requiresCorrectToolForDrops()
+                           .strength(4.0f, 27.0f)
+                           .noOcclusion()
+                           .sound(SoundType.NETHERITE_BLOCK))
+         .transform(axeOrPickaxe())
+         .onRegister(CreateRegistrate.connectedTextures(() -> new EncasedCTBehaviour(CBCMSSpriteShifts.SLATE_STEEL_BLOCK)))
+         .onRegister(CreateRegistrate.casingConnectivity((block, cc) -> cc.makeCasing(block, CBCMSSpriteShifts.SLATE_STEEL_BLOCK)))
+         .item(BlockItem::new)
+         .transform(customItemModel())
+         .register();
+   旧版在 CBCMSBlocks 里排在 COMMAND_DEPLOYER 之后。
+
+3. 物品注册（旧版 CBCMSItems，排在 REINFORCED_TORPEDO_HEAD 之后）
+     SLATE_STEEL_INGOT = REGISTRATE.item("slate_steel_ingot", Item::new).register(),
+     RAW_SLATE_STEEL   = REGISTRATE.item("raw_slate_steel", Item::new).register(),
+
+4. CT 贴图：CBCMSSpriteShifts.SLATE_STEEL_BLOCK = omnidirectional("slate_steel/slate_steel_block")
+
+5. 创造物品栏（旧版 ModGroup 的顺序）：
+     ... DISH_PLATE, ROUND_DISH_PLATE, SLATE_STEEL_INGOT, RAW_SLATE_STEEL, SLATE_STEEL_BLOCK, ANTIBLAST_COPYCAT_PANEL,
+     TORPEDO_HEAD, REINFORCED_TORPEDO_HEAD, 模具...
+
+6. 资源 / 数据：
+     assets  blockstates/slate_steel_block.json
+             models/block/slate_steel_block.json（cube_all，贴图 block/slate_steel/slate_steel_block）
+             models/item/slate_steel_block.json、slate_steel_ingot.json、raw_slate_steel.json
+             textures/block/slate_steel/slate_steel_block.png、slate_steel_block_connected.png
+             textures/item/slate_steel_ingot.png、raw_slate_steel.png
+             lang：en_us  "block.cbcmoreshells.slate_steel_block": "Slate Steel Block"
+                           "item.cbcmoreshells.slate_steel_ingot": "Slate Steel Ingot"
+                           "item.cbcmoreshells.raw_slate_steel": "Raw Slate Steel"
+                   zh_cn  "板岩合金块" / "板岩合金锭" / "粗板岩钢"
+     data    loot_tables/blocks/slate_steel_block.json（掉落自身）
+             recipes/slate_steel.json：create:mixing，heated，2× raw_slate_steel + 1× #minecraft:coals → 2× slate_steel_ingot
+             recipes/slate_steel_block.json：3×3 锭 → 方块
+             recipes/slate_steel_from_block.json：方块 → 9 锭
+             block_armor/slate_steel_block.json：{"toughness": 54, "hardness": 1}
+             tags：minecraft:mineable/pickaxe 含 slate_steel_block
+                   create:copycat_deny 含 slate_steel_block（旧版这个标签里只有它一个）
+             valkyrienskies/vs_mass/cbcms.json：{"block": "cbcmoreshells:slate_steel_block", "mass": 1050.0, "friction": 0.3}
+   旧版没有任何配方产出 raw_slate_steel（粗矿只能靠指令/其它途径获得），按要求不补。
+
+======================================================================
+二、新版现状（已有 / 缺失）
+======================================================================
+已有（内容与旧版逐字节相同或等价，不用动）：
+  - blockstates/slate_steel_block.json、models/block/slate_steel_block.json、
+    models/item/slate_steel_block.json、slate_steel_ingot.json、raw_slate_steel.json   （与旧版完全相同）
+  - loot_table/blocks/slate_steel_block.json                                       （与旧版内容相同，已是 1.21 目录名）
+  - CBCMSSpriteShifts.SLATE_STEEL_BLOCK = omnidirectional("slate_steel/slate_steel_block")（第 34 行，已存在）
+  - zh_cn："block.cbcmoreshells.slate_steel_block"、"item.cbcmoreshells.slate_steel_ingot"（第 621-622 行）
+
+缺失（需要移植）：
+  Java   - SlateSteelBlock 类
+         - CBCMSBlocks.SLATE_STEEL_BLOCK 注册
+         - CBCMSItems.SLATE_STEEL_INGOT、RAW_SLATE_STEEL 注册
+         - ModGroup 创造栏三项
+  资源   - 4 张贴图
+         - en_us 三条、zh_cn 一条（raw_slate_steel）
+  数据   - 3 个配方、block_armor、pickaxe 标签、copycat_deny 标签、vs_mass 条目
+  现在的状态：模型、loot table 已在但方块/物品没注册，属于死文件；注册后即生效。
+
+======================================================================
+三、板岩合金移植方案（新版 1.21.1 写法）
+======================================================================
+1) 新建 src/main/java/com/cainiao1053/cbcmoreshells/blocks/slate_steel_block/SlateSteelBlock.java
+     package com.cainiao1053.cbcmoreshells.blocks.slate_steel_block;
+     （内容同一.1；NeoForge 1.21.1 的 IBlockExtension 里 isFlammable / getFlammability / getFireSpreadSpeed
+      签名与 1.20.1 Forge 相同：(BlockState, BlockGetter, BlockPos, Direction)，可直接照搬加 @Override）
+
+2) CBCMSBlocks.java：照一.2 注册 SLATE_STEEL_BLOCK。
+   - 放在 COMMAND_DEPLOYER 之后（与旧版同位置）；
+   - 需要新增的 import：SlateSteelBlock、EncasedCTBehaviour（com.simibubi.create.content.decoration.encasing）、
+     net.minecraft.world.item.BlockItem；
+     SharedProperties、SoundType、MapColor 已经 import（第 185、193、195 行），
+     axeOrPickaxe、customItemModel 已经 static import（第 204-205 行），CreateRegistrate.connectedTextures 已在用。
+   - 1.21.1 中 MapColor.DEEPSLATE、SoundType.NETHERITE_BLOCK、SharedProperties.stone()、
+     CreateRegistrate.casingConnectivity、EncasedCTBehaviour 都仍存在，写法不变。
+
+3) CBCMSItems.java：在 REINFORCED_TORPEDO_HEAD（第 47 行）之后加
+       SLATE_STEEL_INGOT = REGISTRATE.item("slate_steel_ingot", Item::new).register(),
+       RAW_SLATE_STEEL = REGISTRATE.item("raw_slate_steel", Item::new).register(),
+   （那里是一个用逗号连接的多字段声明，REINFORCED_TORPEDO_HEAD 后面是 ".register()" 再换行 ";"：
+    在 ".register()" 后补逗号，接上这两项，最后一项后面不要逗号。）
+
+4) ModGroup.java：在 BALLISTIC_JOURNAL 之后、TORPEDO_HEAD 之前（第 315-317 行之间）加
+       CBCMSItems.SLATE_STEEL_INGOT.asStack(),
+       CBCMSItems.RAW_SLATE_STEEL.asStack(),
+       CBCMSBlocks.SLATE_STEEL_BLOCK.asStack(),
+   旧版这三项也正好排在 TORPEDO_HEAD 前面（中间旧版还有 ANTIBLAST_COPYCAT_PANEL，新版创造栏里没有它，不动）。
+
+5) 贴图：从 cbcms-old.jar 原样复制
+       assets/cbcmoreshells/textures/block/slate_steel/slate_steel_block.png
+       assets/cbcmoreshells/textures/block/slate_steel/slate_steel_block_connected.png
+       assets/cbcmoreshells/textures/item/slate_steel_ingot.png
+       assets/cbcmoreshells/textures/item/raw_slate_steel.png
+   （若旧版 .png 旁有 .mcmeta，一并复制；检查时旧版没有。）
+
+6) 语言：
+   en_us.json 加
+       "block.cbcmoreshells.slate_steel_block": "Slate Steel Block",
+       "item.cbcmoreshells.slate_steel_ingot": "Slate Steel Ingot",
+       "item.cbcmoreshells.raw_slate_steel": "Raw Slate Steel",
+   zh_cn.json 在第 622 行后加
+       "item.cbcmoreshells.raw_slate_steel": "粗板岩钢",
+
+7) 配方（1.21.1：目录 data/cbcmoreshells/recipe/，结果用 "id"；mixing 字段按 Create 6 的格式 heat_requirement / results.id）
+   recipe/slate_steel.json
+     {
+       "type": "create:mixing",
+       "heat_requirement": "heated",
+       "ingredients": [
+         { "item": "cbcmoreshells:raw_slate_steel" },
+         { "item": "cbcmoreshells:raw_slate_steel" },
+         { "tag": "minecraft:coals" }
+       ],
+       "results": [ { "count": 2, "id": "cbcmoreshells:slate_steel_ingot" } ]
+     }
+   recipe/slate_steel_block.json
+     {
+       "type": "minecraft:crafting_shaped",
+       "category": "misc",
+       "key": { "C": { "item": "cbcmoreshells:slate_steel_ingot" } },
+       "pattern": [ "CCC", "CCC", "CCC" ],
+       "result": { "count": 1, "id": "cbcmoreshells:slate_steel_block" },
+       "show_notification": true
+     }
+   recipe/slate_steel_from_block.json
+     {
+       "type": "minecraft:crafting_shapeless",
+       "category": "misc",
+       "ingredients": [ { "item": "cbcmoreshells:slate_steel_block" } ],
+       "result": { "count": 9, "id": "cbcmoreshells:slate_steel_ingot" }
+     }
+   （格式已对照本机 Create 6.0.10 jar 里的 mixing/brass_ingot.json。）
+
+8) 数据：
+   - data/cbcmoreshells/block_armor/slate_steel_block.json：{"toughness": 54, "hardness": 1}（原样）
+   - data/minecraft/tags/block/mineable/pickaxe.json：values 里加 "cbcmoreshells:slate_steel_block"
+     （旧版 jar 里只在 pickaxe 标签里，没有 axe 标签文件；注册代码里的 axeOrPickaxe() 是 datagen 用的，
+      新版标签是手写静态文件，按旧版 jar 实际内容只加 pickaxe。）
+   - 新建 data/create/tags/block/copycat_deny.json：
+       { "replace": false, "values": [ "cbcmoreshells:slate_steel_block" ] }
+     （1.21 的标签目录是 tags/block，旧版是 tags/blocks。）
+   - data/valkyrienskies/vs_mass/cbcms.json：加一条
+       { "block": "cbcmoreshells:slate_steel_block", "mass": 1050.0, "friction": 0.3 }
+     （新版仍保留了这个文件，且与旧版相比只缺这一条；现在用 Sable 不读它，但按旧版照搬。）
+
+======================================================================
+四、鱼雷水中尾迹（旧版 AbstractCannonTorpedoProjectile.tick）
+======================================================================
+旧版 tick（反编译 + 映射，局部变量名为推断）：
+     @Override
+     public void tick() {
+         ChunkPos cpos = new ChunkPos(this.blockPosition());
+         if (this.level().isClientSide || this.level().hasChunk(cpos.x, cpos.z)) {
+             Vec3 oldPos = this.position();
+             super.tick();
+             if (!this.isInGround() && this.isInWater()) {
+                 int lifetime = 80;                                   // 旧版有但未使用
+                 SplashSprayParticleData data = new SplashSprayParticleData(1.0f, 1.0f, 1.0f, 0.5f, 0.9f, 6);
+                 for (int i = 0; i < 5; ++i) {
+                     double t = i * 0.2f;
+                     double x = Mth.lerp(t, this.xo, this.getX());
+                     double y = Mth.lerp(t, this.yo, this.getY());
+                     double z = Mth.lerp(t, this.zo, this.getZ());
+                     double dx = this.level().random.nextDouble() * 0.004 - 0.002;
+                     double dy = this.level().random.nextDouble() * 0.004 - 0.002;
+                     double dz = this.level().random.nextDouble() * 0.004 - 0.002;
+                     this.level().addAlwaysVisibleParticle(data, true, x, y, z, dx, dy, dz);
+                 }
+             }
+         }
+     }
+   即：鱼雷在水中且未落地时，每 tick 在上一位置到当前位置之间等距插 5 个点（0, 0.2, …, 0.8），
+   每点放一个 CBC 的 SplashSprayParticleData（白色 r=g=b=1，size 0.5，light 0.9，寿命 6 tick），带极小的随机速度。
+   addAlwaysVisibleParticle 在服务端 Level 上是空实现，只有客户端会生成粒子，所以不需要发包。
+
+新版现状：AbstractCannonTorpedoProjectile.java:64-70 的 tick 只有 chunk 判断和 super.tick()，粒子部分没有。
+
+移植：在新版 tick 的 super.tick() 之后补上 if (!this.isInGround() && this.isInWater()) { ... } 整段，内容与旧版相同。
+  - SplashSprayParticleData 在新版依赖的 CBC（已核对 5.11.7）里仍是 record (r, g, b, size, light, lifetime)，
+    构造器 (float, float, float, float, float, int) 不变；
+  - 新增 import rbasamoyai.createbigcannons.effects.particles.splashes.SplashSprayParticleData；
+    Mth、ChunkPos、Vec3 已 import；
+  - 旧版的 int lifetime = 80 没有被使用，移植时可以不写（不影响行为）；Vec3 oldPos 新版已经有，保持原样。
+  - 作用范围：所有 torpedo tube 鱼雷（AbstractCannonTorpedoProjectile 的 35 个子类）。
+    子类里只有 FuzedCannonTorpedoProjectile 覆写了 tick，且调用了 super.tick()，所以都会生效。
+    挂架鱼雷（racked_projectile 的 AbstractRackedTorpedoProjectile）不继承这个类，旧版也没有，不加。
+
+旧版里另一个差异只记录、不移植（不在本次范围）：
+  - 旧版有一个未使用的内部枚举 AbstractCannonTorpedoProjectile.TrailType { NONE, LONG, SHORT }，
+    整个 jar 里除了它自己没有任何地方引用，属于未完成代码；按"做了什么就移植什么"，它没有实际作用，建议不移植。
+    需要的话可以原样加进去，行为不变。
+  - 旧版还有 getResistanceFactor()，与尾迹无关，不在本次范围。
+
+======================================================================
+五、顺带发现（不在本次范围，未处理）
+======================================================================
+  新版 recipe/ 下有 2 个配方的 result 仍是 1.20 写法 {"item": ...}（如 dual_aphe_rocket.json），
+  1.21.1 要求 {"id": ...}，这类配方加载时会报错、不可用。是否顺手修由你决定。
+
+======================================================================
+六、改动清单
+======================================================================
+  新建  blocks/slate_steel_block/SlateSteelBlock.java
+  修改  CBCMSBlocks.java                    + SLATE_STEEL_BLOCK 注册（COMMAND_DEPLOYER 之后）及 import
+  修改  CBCMSItems.java                     + SLATE_STEEL_INGOT、RAW_SLATE_STEEL
+  修改  ModGroup.java                       + 三项创造栏
+  修改  munitions/big_cannon/AbstractCannonTorpedoProjectile.java   tick 内补水中尾迹 + import
+  复制  textures/block/slate_steel/slate_steel_block.png、slate_steel_block_connected.png
+        textures/item/slate_steel_ingot.png、raw_slate_steel.png
+  修改  lang/en_us.json（+3）、lang/zh_cn.json（+1）
+  新建  data/cbcmoreshells/recipe/slate_steel.json、slate_steel_block.json、slate_steel_from_block.json
+  新建  data/cbcmoreshells/block_armor/slate_steel_block.json
+  修改  data/minecraft/tags/block/mineable/pickaxe.json（+1）
+  新建  data/create/tags/block/copycat_deny.json
+  修改  data/valkyrienskies/vs_mass/cbcms.json（+1）
+  已有不动：blockstate、方块/物品模型、loot table、CBCMSSpriteShifts.SLATE_STEEL_BLOCK
+
+需要你决定：
+  1) TrailType 枚举（未使用）是否也原样搬过去（建议不搬）；
+  2) vs_mass 条目是否照搬（新版用 Sable，不读它；按"旧版做了什么就移植什么"默认照搬）；
+  3) 第五节两个旧格式配方是否顺手修。
