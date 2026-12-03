@@ -1,8 +1,3 @@
-目前只做降级，不根据cbc的配置做变化
-现在找到问题了，就不需要让setLauncherVelocity做完整的发射链路
-发射依然用shoot，setLauncherVelocity用于切掉横向速度
-package slider则直接移除cbcms之前加的速度叠加
-重力弹继承完整的速度，对于projectile rack而言，需要在炮弹具体的类里面用一个boolean方法获取是否保留全速
-重力弹保留，其余的不保留
-torpedo tube则是全部切掉横向速度
-先给方案，不改代码，写入answer13.txt
+racked torpedo 不算重力弹
+方法名用 setLauncherVelocity
+开始用
