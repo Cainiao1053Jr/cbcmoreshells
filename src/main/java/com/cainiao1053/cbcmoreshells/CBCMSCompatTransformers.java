@@ -208,6 +208,26 @@ public class CBCMSCompatTransformers {
                 projectile.getDeltaMovement(), true));
     }
 
+    /**
+     * Like {@link #inheritSublevelVelocity(Entity)}, but only the part of the sublevel's velocity along {@code axis}
+     * is added; the sideways part is dropped, so the projectile keeps heading along {@code axis}. {@code axis} is in
+     * the sublevel's frame. The speed along the axis is kept at no less than {@code minSpeedFraction} of the launch
+     * speed, so a vehicle moving against the launch direction cannot stop or reverse the projectile.
+     */
+    public static void inheritSublevelVelocityAlong(Entity projectile, Vec3 axis, double minSpeedFraction) {
+        Vec3 ship = getSublevelVelocity(projectile.level(), projectile.position(), true);
+        if (ship.lengthSqr() < 1.0e-12 || axis.lengthSqr() < 1.0e-8) return;
+        Vec3 dir = axis.normalize();
+        Vec3 motion = projectile.getDeltaMovement();
+        double launchSpeed = motion.dot(dir);
+        double newSpeed = Math.max(launchSpeed + ship.dot(dir), launchSpeed * minSpeedFraction);
+        Vec3 newMotion = motion.add(dir.scale(newSpeed - launchSpeed));
+        projectile.setDeltaMovement(newMotion);
+        // As Projectile.shoot does, so the rotation Sable turns into world space matches the new motion.
+        projectile.setYRot((float) (Math.atan2(newMotion.x, newMotion.z) * (180.0 / Math.PI)));
+        projectile.setXRot((float) (Math.atan2(newMotion.y, newMotion.horizontalDistance()) * (180.0 / Math.PI)));
+    }
+
     public interface sublevelVelocityHandler {
         Vec3 getSublevelVelocity(Level level, Vec3 pos, boolean localFrame);
     }

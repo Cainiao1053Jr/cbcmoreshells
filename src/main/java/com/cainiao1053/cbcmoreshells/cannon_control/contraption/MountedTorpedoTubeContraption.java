@@ -1,6 +1,7 @@
 package com.cainiao1053.cbcmoreshells.cannon_control.contraption;
 
 //import com.cainiao1053.cbcmoreshells.api.vs.ValkyrienSkies;
+import com.cainiao1053.cbcmoreshells.CBCMSCompatTransformers;
 import com.cainiao1053.cbcmoreshells.cannon_control.cannon_types.CBCMSCannonContraptionTypes;
 import com.cainiao1053.cbcmoreshells.cannons.dual_cannon.breeches.quick_firing_breech.DualCannonQuickfiringBreechBlockEntity;
 import com.cainiao1053.cbcmoreshells.cannons.torpedo_tube.ITorpedoTubeBlockEntity;
@@ -416,6 +417,8 @@ public class MountedTorpedoTubeContraption extends AbstractMountedCannonContrapt
 			projectile.setPos(spawnPos);
 			projectile.setChargePower(propelCtx.chargesUsed);
 			projectile.shoot(vec.x, vec.y, vec.z, torpVel, projectile.getTorpedoSpread());
+			// Only the vehicle's velocity along the tube is inherited, so the torpedo keeps the tube's heading.
+			CBCMSCompatTransformers.inheritSublevelVelocityAlong(projectile, vec, 0.1);
 			projectile.xRotO = projectile.getXRot();
 			projectile.yRotO = projectile.getYRot();
 			projectile.onShoot(this, level);
