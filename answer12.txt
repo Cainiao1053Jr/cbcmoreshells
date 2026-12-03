@@ -1,0 +1,185 @@
+任务：项目依赖本身就会让载具速度叠加两次。找出是依赖里的哪一处；找不到就按降级方案处理
+（移除 package slider 的速度继承；torpedo tube 和 projectile rack 在发射管横向叠加"载具速度横向投影的反向"来抵消）。
+本文件只给问题定位和方案，未改代码。
+
+======================================================================
+一、问题定位：已找到，是 CBC 本体对 Sable 的 kickEntity 做的 mixin
+======================================================================
+位置：Create Big Cannons 5.11.7
+  rbasamoyai/createbigcannons/mixin/compat/sable/EntitySubLevelUtilMixin
+  （已写进 createbigcannons.mixins.json："compat.sable.EntitySubLevelUtilMixin"）
+  目标：@Mixin(dev.ryanhcode.sable.api.entity.EntitySubLevelUtil.class)，即 Sable 的 entityKick。
+  证据来源：/c/Minecraft/MODS/Taovmod2/libs/remote-libs/createbigcannons-5.11.7.jar，javap 反编译。
+  对照：之前查的 libs/createbigcannons-5.11.3.jar 没有这个类（5.11.3 → 5.11.7 新增了
+        EntitySubLevelUtilMixin、FuzedProjectileBlockMixin、SableCommonEventsMixin、SubLevelHeatMapManagerMixin、
+        CBCCfgCompat 等）。所以 answer10 / answer11 里"CBC 本体不处理速度"和"kick 不会给 CBC 炮弹加速度"这两条结论，
+        对 5.11.3 成立，对项目实际依赖的 CBC（cbc_file_id=8303106，应为 5.11.7 或更新）不成立，在此更正。
+
+1. Sable 2.0.6 原本的 kickEntity（addFreshEntity 的 HEAD 处，实体在 plot 里时调用）：
+     Vector3d v = new Vector3d();                         // 默认是 0
+     if (entity instanceof AbstractHurtingProjectile p && p.accelerationPower == 0)
+         Sable.HELPER.getVelocity(level, entity.position(), v);   // 只有这一类才取载具速度
+     v.mul(0.05);                                         // 方块/秒 → 方块/tick
+     entity.moveTo(pose.transformPosition(pos));
+     entity.setDeltaMovement(pose.transformNormal(entity.getDeltaMovement()) + v);   // 旋转 + 加 v
+     entity.lookAt(...);
+
+2. CBC 5.11.7 的 mixin 改了两处：
+   a) @WrapOperation(method = "kickEntity", at = INVOKE Vector3d.mul(D))
+        if (entity instanceof AbstractCannonProjectile
+            && CBCConfigs.server().compat.sableProjectilesInheritPhysicsObjectVelocity.get())
+            Sable.HELPER.getVelocity(entity.level(), toJOML(entity.position()), v);   // 在 mul(0.05) 之前把 v 填成载具速度
+        return original.call(v, 0.05);
+      → 所有 AbstractCannonProjectile 在被 kick 出 plot 时，都会在世界坐标里加上一份完整的载具速度（含 ω×r）。
+   b) @WrapMethod(method = "kickEntity")：原方法执行完后，若是 AbstractCannonProjectile，
+      按最终 deltaMovement 重新算 yRot / xRot。
+
+3. 开关：CBC 服务端配置 CBCCfgCompat（compat 组下的 sable 小节）
+     sableProjectilesInheritPhysicsObjectVelocity   默认 true（代码里 b(true, ...)）
+   同组还有 sableRecoilMultiplier、sableImpactForceMultiplier、sableFuzedProjectilesCanExplodeAsPhysicsObject。
+
+4. 本模组所有炮弹实体都继承 AbstractCannonProjectile：
+     AbstractRackedProjectile、AbstractCannonTorpedoProjectile、AbstractPackageShellProjectile（以及 dual cannon 的实体类）
+   所以全部命中 CBC 的这段逻辑。
+
+======================================================================
+二、各发射点现在的实际速度（v_ship = 发射点的载具速度，R = 载具朝向旋转）
+======================================================================
+我们的代码在 plot 坐标系里设速度，然后 addFreshEntity → kick：旋转 R，再由 CBC 加 v_ship（世界坐标）。
+
+  projectile rack / multiShoot（shoot + inheritSublevelVelocity）：
+      R·(v_launch + v_ship_local) + v_ship = R·v_launch + 2·v_ship            ← 全速度双倍
+  package slider（shoot + inheritSublevelVelocity）：
+      R·v_launch + 2·v_ship                                                ← 全速度双倍
+  torpedo tube（shoot + inheritSublevelVelocityAlong）：
+      R·(v_launch + v_axial) + v_ship = R·v_launch + 2·v_axial + v_lateral    ← 轴向双倍，横向又被加回来，
+                                                                             鱼雷航向会被船的横向速度带偏
+  FuzedRackedProjectileBlock 红石投放（只有 shoot，没有我们的继承）：
+      R·v_launch + v_ship                                                  ← 只有 CBC 的一份，不是双倍
+      （更正 answer11：这条路径现在并不是"不继承"，而是由 CBC 继承了全速度）
+  TorpedoProjectileBlock / RackedProjectileBlock 的 createbigcannons$onBlockExplode（弹药方块被炸后弹出）：
+      同上，只有 CBC 的一份，正确，不用改。
+  dual cannon（Shaolib，直接在世界坐标生成，不在 plot 里，不会被 kick）：
+      只有我们自己在世界坐标加的一份，正确，不用改。
+  CBC 自己的大炮/机炮：只有 CBC 的一份，正确。
+
+  两者算的是同一个量：我们的 CBCMSSableCompat.getSublevelVelocity 是 Sable.HELPER.getVelocity(level, sublevel, pos)×0.05，
+  CBC 是 Sable.HELPER.getVelocity(level, pos)×0.05，同一 tick、同一点，结果相同，因此可以精确抵消。
+
+======================================================================
+三、处理方案
+======================================================================
+目标：最终世界速度
+  - package slider：R·v_launch + v_ship（全速度，一份）
+  - torpedo tube / projectile rack（含 FuzedRackedProjectileBlock）：R·(v_launch + v_axial)（只保留轴向，含 0.1 下限）
+
+既然 CBC 在 kick 时一定会再加一份完整的 v_ship，我们在 plot 里只需要预先设成"目标速度 − v_ship_local"：
+
+  M_target = 现在 inheritSublevelVelocityAlong 算出来的结果（launch + 轴向分量，带 minSpeedFraction 下限）
+  M_plot   = M_target − v_ship_local
+  kick 后：R·M_plot + v_ship = R·M_target                                   ✔
+
+  展开 M_plot（不触发下限时）：
+      M_plot = v_launch + v_axial − (v_axial + v_lateral) = v_launch − v_lateral
+  也就是你说的"在发射管的横向方向叠加速度投影的反向"，而且轴向不能再由我们加（CBC 已经加了）。
+  触发下限时多出一项沿轴向的修正，统一用 M_target − v_ship_local 写就自动包含，不需要单独处理。
+
+1) CBCMSCompatTransformers 新增（复用已有的 getSublevelVelocity，不用改 CBCMSSableCompat）：
+
+    /**
+     * For projectiles that the physics mod will give the vehicle's full velocity when they leave the sublevel
+     * (CBC 5.11.7+ does this for every AbstractCannonProjectile in Sable's kickEntity). Sets the motion so that,
+     * once that velocity is added, only the part of it along axis remains: the sideways part is cancelled in
+     * advance. The axis speed keeps the minSpeedFraction floor of inheritSublevelVelocityAlong.
+     */
+    public static void inheritSublevelVelocityAlongCompensated(Entity projectile, Vec3 axis, double minSpeedFraction) {
+        Vec3 ship = getSublevelVelocity(projectile.level(), projectile.position(), true);
+        if (ship.lengthSqr() < 1.0e-12 || axis.lengthSqr() < 1.0e-8) return;
+        Vec3 dir = axis.normalize();
+        Vec3 motion = projectile.getDeltaMovement();
+        double launchSpeed = motion.dot(dir);
+        double newSpeed = Math.max(launchSpeed + ship.dot(dir), launchSpeed * minSpeedFraction);
+        Vec3 target = motion.add(dir.scale(newSpeed - launchSpeed));          // 与现在 inheritSublevelVelocityAlong 相同
+        projectile.setDeltaMovement(target.subtract(ship));                   // 预先减掉 kick 时会被加上的整份速度
+        // 朝向按 target 设；kick 之后 CBC 的 WrapMethod 会再按最终速度重算一次，结果一致。
+        projectile.setYRot((float) (Math.atan2(target.x, target.z) * (180.0 / Math.PI)));
+        projectile.setXRot((float) (Math.atan2(target.y, target.horizontalDistance()) * (180.0 / Math.PI)));
+    }
+
+2) 调用处（按 answer10/11 的 setLaunchVelocity 结构，compat 那一行换掉即可；不做 setLaunchVelocity 也可以直接在调用处换）：
+   - MountedTorpedoTubeContraption.java:421
+       inheritSublevelVelocityAlong(projectile, vec, 0.1)  →  inheritSublevelVelocityAlongCompensated(projectile, vec, 0.1)
+   - MountedProjectileRackContraption.java:490、566
+       inheritSublevelVelocity(projectile / p)  →  inheritSublevelVelocityAlongCompensated(projectile / p, vec, 0.1)
+   - FuzedRackedProjectileBlock.java:221 之后（shoot 之后、addFreshEntity 之前）加一行
+       inheritSublevelVelocityAlongCompensated(projectile, new Vec3(initVel.x, initVel.y - 0.1 + getVerticalInitVelRefine(), initVel.z), 0.1)
+     （或按 answer11 换成 setLaunchVelocity，其内部调用这个函数）
+   - MountedPackageSliderContraption.java:237
+       删掉 CBCMSCompatTransformers.inheritSublevelVelocity(projectile);   （CBC 已经加了一份全速度）
+
+3)【强烈建议】按 CBC 配置决定是否补偿，而不是写死
+   上面的做法依赖"CBC 在 kick 时一定会加一份 v_ship"。以下情况它不加：
+     - 服主把 sableProjectilesInheritPhysicsObjectVelocity 设为 false；
+     - 整合包用的 CBC 低于 5.11.7（没有这个 mixin，也没有这个配置项）。
+   这时写死的版本会出错：rack / 鱼雷得到"−横向分量、没有轴向分量"（横向方向反了），slider 完全不继承。
+   建议在 CBCMSCompatTransformers 加一个判断，所有发射点都先问它：
+
+     /** Whether CBC adds the sublevel's velocity to cannon projectiles itself when Sable kicks them out. */
+     public static boolean cbcInheritsSublevelVelocity() { ... }
+
+   实现：用反射读 CBCConfigs.server().compat 的 sableProjectilesInheritPhysicsObjectVelocity
+   （Field 只在第一次查找并缓存；值每次都读，因为配置可以重载）；
+   找不到类或字段（旧版 CBC）→ 返回 false。不要直接写 CBCConfigs.server().compat.xxx，
+   否则在旧版 CBC 上会 NoSuchFieldError 直接崩。
+
+   然后：
+     slider：   if (!cbcInheritsSublevelVelocity()) inheritSublevelVelocity(projectile);
+     rack/鱼雷：if (cbcInheritsSublevelVelocity()) inheritSublevelVelocityAlongCompensated(p, axis, 0.1);
+                else                              inheritSublevelVelocityAlong(p, axis, 0.1);
+   这样不论配置开关、不论 CBC 版本，结果都是同一个目标速度。
+   这一判断和分支放进 setLaunchVelocity（answer10/11）里，调用处只有一行，以后 CBC 再改只动这一处。
+
+4) 其它可选做法（不推荐，仅供比较）：
+   - 让服主关掉 sableProjectilesInheritPhysicsObjectVelocity、我们保留现有代码：CBC 自己的大炮也会失去速度继承，
+     影响整个整合包，不推荐。
+   - 像 dual cannon 一样在世界坐标直接生成（setPos 用世界坐标、速度用 R 转好，实体不在 plot 里就不会被 kick），
+     完全不受 CBC/Sable 的 kick 影响；但要改动 rack / 鱼雷 / slider 的生成位置、朝向和 addUntouchableEntity 相关逻辑，
+     改动面大，可以作为以后的方向。
+
+======================================================================
+四、注意事项
+======================================================================
+1. CBC 加的是 Sable.HELPER.getVelocity(level, entity.position())，取的是实体所在位置的速度。
+   我们必须在 setPos 之后、addFreshEntity 之前算 v_ship（现在的调用位置就是这样），两边取的是同一点，否则抵消不干净。
+   rack 的 multiShoot 第二发 setPos 在偏移后的位置，同样在它自己的 setPos 之后算，没问题。
+2. 补偿后 plot 里的 deltaMovement 不再是"看起来合理"的速度（可能很小甚至反向），但它只存在到 kick 为止
+   （同一个 addFreshEntity 调用内），不会被 tick 到，不影响任何逻辑。
+   例外：如果实体在 plot 里没被 kick（Sable 打了 RETAIN_IN_SUB_LEVEL 标签、或 Sable 没装），
+   getSublevelVelocity 返回 0 → 函数直接返回，不会补偿，安全。
+3. answer11 第三节第 1 点（炸弹等无推进弹药要不要继承全速度）依旧需要你决定。
+   若选 B（重力弹药走全速度），在 CBC 会继承的情况下，这些弹药什么都不用做（CBC 已加一份）。
+4. dual cannon、弹药方块被炸弹出（onBlockExplode）、CBC 原版大炮：不改。
+
+======================================================================
+五、不改代码的验证方法
+======================================================================
+在开发环境的存档里，把 CBC 服务端配置（saves/<存档>/serverconfig/createbigcannons-server.toml，compat → sable 小节）中
+  sableProjectilesInheritPhysicsObjectVelocity = false
+重新进世界，在匀速移动的船上用 rack / slider 发射：若速度恢复为只叠加一份，即证实就是这一处。
+（测完记得改回 true，CBC 原版大炮依赖它。）
+
+======================================================================
+六、改动清单
+======================================================================
+  CBCMSCompatTransformers.java        + inheritSublevelVelocityAlongCompensated(Entity, Vec3, double)
+                                      + cbcInheritsSublevelVelocity()（反射读 CBC 配置，推荐）
+  MountedPackageSliderContraption     第 237 行：删除（或改为仅在 CBC 不继承时才继承）
+  MountedTorpedoTubeContraption       第 421 行：换成补偿版（或按配置分支）
+  MountedProjectileRackContraption    第 490、566 行：换成补偿版轴向继承（或按配置分支）
+  FuzedRackedProjectileBlock          第 221 行后：加补偿版轴向继承（或改用 setLaunchVelocity）
+  CBCMSSableCompat / MountedDualCannonContraption / *ProjectileBlock.onBlockExplode：不改
+
+需要你决定：
+  1) 只做降级方案（写死补偿、删 slider 继承），还是加上第三节第 3 点按 CBC 配置分支（推荐）；
+  2) 是否和 answer10/11 的 setLaunchVelocity 一起做；
+  3) answer11 遗留的重力弹药是否走全速度。
