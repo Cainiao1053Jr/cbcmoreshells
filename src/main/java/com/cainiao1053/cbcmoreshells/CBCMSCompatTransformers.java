@@ -1,6 +1,7 @@
 package com.cainiao1053.cbcmoreshells;
 
 import it.unimi.dsi.fastutil.objects.ReferenceArrayList;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -172,6 +173,43 @@ public class CBCMSCompatTransformers {
 
     public interface rotateOnSublevelHandler {
         Vec3 rotateOnSublevel(Level level, Vec3 pos, Vec3 vec);
+    }
+
+    private static final List<sublevelVelocityHandler> SUBLEVEL_VELOCITY = new ReferenceArrayList<>();
+
+    public static void addSublevelVelocityHandler(sublevelVelocityHandler handler) {
+        SUBLEVEL_VELOCITY.add(handler);
+    }
+
+    /**
+     * Velocity, in blocks per tick, of the sublevel at {@code pos}, including the part from its rotation.
+     * {@code pos} is in sublevel (plot) coordinates. With {@code localFrame} the result is in the sublevel's own
+     * frame, otherwise in world space. Returns {@link Vec3#ZERO} when {@code pos} is not on a sublevel.
+     */
+    public static Vec3 getSublevelVelocity(Level level, Vec3 pos, boolean localFrame) {
+        for (sublevelVelocityHandler t : SUBLEVEL_VELOCITY) {
+            return t.getSublevelVelocity(level, pos, localFrame);
+        }
+        return Vec3.ZERO;
+    }
+
+    /** Returns {@code vel} plus the velocity of the sublevel at {@code pos}; see {@link #getSublevelVelocity}. */
+    public static Vec3 inheritSublevelVelocity(Level level, Vec3 pos, Vec3 vel, boolean localFrame) {
+        return vel.add(getSublevelVelocity(level, pos, localFrame));
+    }
+
+    /**
+     * Adds the velocity of the sublevel the projectile was spawned on to its motion. Call it after shooting and
+     * before {@code addFreshEntity}, while the projectile is still in plot space: the velocity is added in the
+     * sublevel's frame, and Sable turns the whole motion into world space when it moves the entity out.
+     */
+    public static void inheritSublevelVelocity(Entity projectile) {
+        projectile.setDeltaMovement(inheritSublevelVelocity(projectile.level(), projectile.position(),
+                projectile.getDeltaMovement(), true));
+    }
+
+    public interface sublevelVelocityHandler {
+        Vec3 getSublevelVelocity(Level level, Vec3 pos, boolean localFrame);
     }
 
 

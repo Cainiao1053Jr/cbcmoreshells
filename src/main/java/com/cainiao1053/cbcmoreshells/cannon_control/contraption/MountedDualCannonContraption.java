@@ -615,6 +615,8 @@ public class MountedDualCannonContraption extends AbstractMountedCannonContrapti
 
         DualCannonMunitionProperties props = round.props();
         Vec3 velocity = applySpread(worldDirection, props.dualCannon().initialVelocity(), spread, level.getRandom());
+        // Shaolib takes world-space motion, so the vehicle's velocity is added in world space.
+        velocity = CBCMSCompatTransformers.inheritSublevelVelocity(level, localSpawnPos, velocity, false);
 
         int lifetimeTicks = round.entry().launchProfile()
                 .resolveLifetimeTicks(props.dualCannon().baseLifetime(), barrelLifetime, this.commandLifetimeModifier, this.equipmentLifetimeModifier);

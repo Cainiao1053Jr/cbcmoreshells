@@ -94,6 +94,14 @@ public class CBCMSSableCompat {
         return new Vec3(rotated.x, rotated.y, rotated.z);
     }
 
+    public static Vec3 getSublevelVelocity(Level level, Vec3 pos, boolean localFrame) {
+        SubLevel sublevel = Sable.HELPER.getContaining(level, pos);
+        if (sublevel == null || sublevel.isRemoved()) return Vec3.ZERO;
+        // Sable gives world-space velocity in blocks per second at a plot-space point.
+        Vec3 velocity = Sable.HELPER.getVelocity(level, sublevel, pos).scale(0.05);
+        return localFrame ? sublevel.logicalPose().transformNormalInverse(velocity) : velocity;
+    }
+
     @Nullable
     public static CBCMSCompatTransformers.SubLevelTarget findTarget(Level level, Vec3 pos, Vec3 dir,
                                                                      int searchLength, int searchWidth, float scanAngle) {
@@ -151,6 +159,7 @@ public class CBCMSSableCompat {
         CBCMSCompatTransformers.addExtinguishFireOnSublevelHandler(CBCMSSableCompat::extinguishFireOnShip);
         CBCMSCompatTransformers.addGetShipAABBHandler(CBCMSSableCompat::getShipAABB);
         CBCMSCompatTransformers.addRotateOnSublevelHandler(CBCMSSableCompat::rotateOnSublevel);
+        CBCMSCompatTransformers.addSublevelVelocityHandler(CBCMSSableCompat::getSublevelVelocity);
 //        CBCCompatTransformers.addBlockPosTransformer(SableCompat::transformFromShip);
 //        CBCCompatTransformers.addVec3Transformer(SableCompat::transformFromShip);
 //        CBCCompatTransformers.addNormalTransformer(new SableCannonProjectileCompat.NormalTransformer());
