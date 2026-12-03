@@ -1,3 +1,5 @@
-racked torpedo 不算重力弹
-方法名用 setLauncherVelocity
-开始用
+cbcms-old.jar是旧大版本的cbcms
+里面有板岩合金slate alloy的方块和物品以及粗矿
+把这部分移植到新版，旧版做了什么就移植什么，不要添加没有做的
+同时旧版的鱼雷也增加了尾迹，在AbstractCannonTorpedo里面，添加了水中的粒子，把这个也移植进新版
+先给方案，不改代码，写入answer14.txt
