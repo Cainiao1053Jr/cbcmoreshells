@@ -1,0 +1,93 @@
+问题：dual cannon / projectile rack / torpedo tube / package slider 在 Sable 载具（sub-level）上开火时，
+发射物是否继承载具速度？
+
+结论：四种都不继承。发射物的初速只有"炮管方向 × 自身初速（+散布）"，没有叠加载具的线速度或角速度带来的速度。
+（方向是对的：都已经按载具姿态旋转到世界坐标，只是没加载具速度。）
+
+======================================================================
+一、Sable 本身的机制（为什么不会"自动"继承）
+======================================================================
+反编译 sable-common-1.21.1-2.0.6.jar（gradle 缓存里的版本；gradle.properties 写的是 2.0.3）：
+
+1. dev.ryanhcode.sable.mixin.entity.entity_kicking.ServerLevelMixin
+   在 ServerLevel.addFreshEntity 的 HEAD 注入：如果实体生成在某个 sub-level 的 plot 空间里，
+   并且实体类型不在 sable:retain_in_sub_level 标签里，就调用 EntitySubLevelUtil.kickEntity 把它"踢"到世界里。
+
+2. EntitySubLevelUtil.kickEntity(subLevel, entity)：
+     Vector3d subLevelGainedVelo = new Vector3d();
+     if (entity instanceof AbstractHurtingProjectile ahp && ahp.accelerationPower == 0.0) {
+         Sable.HELPER.getVelocity(level, entity.position(), subLevelGainedVelo);
+     }
+     subLevelGainedVelo.mul(0.05);
+     entity.moveTo(pose.transformPosition(pos));                               // 位置 plot -> 世界
+     entity.setDeltaMovement(pose.transformNormal(getDeltaMovement())          // 速度只做旋转
+                             .add(subLevelGainedVelo));                        // 只有 AbstractHurtingProjectile 才会加载具速度
+   也就是说：只有 AbstractHurtingProjectile（火球类）才会继承载具速度，其他实体只把速度方向旋转过去。
+
+3. ProjectileMixin 只处理 Projectile.shootFromRotation（玩家/生物射箭那条路径，加 sable$getInheritedVelocity），
+   我们的炮都直接调 shoot(x,y,z,vel,spread)，不会经过 shootFromRotation。
+
+4. CBC 的 AbstractCannonProjectile extends net.minecraft.world.entity.projectile.Projectile（javap 确认），
+   不是 AbstractHurtingProjectile。CBC 自带的 compat/sable/SableCompat 也只做位置/法线变换、落地处理，不加速度。
+   retain_in_sub_level 标签里只有 createbigcannons:pitch_contraption 等，不包含本模组任何发射物，所以都会被 kick。
+
+======================================================================
+二、逐个检查
+======================================================================
+
+1) Projectile Rack —— 不继承
+   cannon_control/contraption/MountedProjectileRackContraption.java:453-494, 559-567 (multiShoot)
+     spawnPos = entity.toGlobalVector(...)          // 仍是 plot 空间坐标
+     projectile.shoot(vec.x, vec.y, vec.z, initVel, projectileSpread());
+     level.addFreshEntity(projectile);
+   AbstractRackedProjectile extends AbstractCannonProjectile（Projectile）。
+   addFreshEntity 时被 Sable kick：位置变到世界、速度方向旋转，但不加载具速度。
+   双联火箭的 multiShoot 第二发同理。
+
+2) Torpedo Tube —— 不继承
+   cannon_control/contraption/MountedTorpedoTubeContraption.java:393-424
+     projectile.shoot(vec.x, vec.y, vec.z, torpVel, getTorpedoSpread());
+     level.addFreshEntity(projectile);
+   AbstractCannonTorpedoProjectile extends AbstractCannonProjectile，同上，只被旋转不加速度。
+   附注：munitions/big_cannon/AbstractCannonTorpedoProjectile.java:109-121 getDragForce() 在水里
+   drag = 0.07 * (vel - torpedoSpeed)，会把速度往 torpedoSpeed 拉。所以即使以后给鱼雷加了继承速度，
+   入水后多出来的部分也会被逐渐衰减掉（只影响入水前/入水初期）。
+
+3) Package Slider —— 不继承
+   cannon_control/contraption/MountedPackageSliderContraption.java:224-240
+     projectile.setPos(spawnPos);                   // plot 空间
+     projectile.shoot(dir.x, dir.y, dir.z, getMuzzleVelocity(), spread);
+     level.addFreshEntity(projectile);
+   PackageShellProjectile -> AbstractPackageShellProjectile extends AbstractCannonProjectile，同上。
+   附带：launchEntitiesInBarrel (同文件 276-292) 对炮管内实体直接 target.setDeltaMovement(velocity)，
+   velocity 只是 worldDir * 炮口速度系数，也没有加载具速度（而且是覆盖，不是叠加，会把实体原有速度清掉）。
+
+4) Dual Cannon —— 不继承
+   cannon_control/contraption/MountedDualCannonContraption.java:611-648 spawnRound()
+     worldPos      = CBCCompatTransformers.transformVec3(level, localSpawnPos, entity.position());  // 已转成世界坐标
+     worldDirection = transformLocationNormal(...).normalize();                                     // 已旋转
+     velocity      = applySpread(worldDirection, props.dualCannon().initialVelocity(), spread, rng);
+     ShaolibProjectiles.spawn(level, type, worldPos, velocity, ...);
+   双联炮走的是 shaolib 的非实体弹道（ProjectileHandle / ProjectileInstance），不经过 addFreshEntity，
+   所以连 Sable 的 kick 都不涉及；传进去的 velocity 只有方向×初速+散布，代码里没有任何 Sable.HELPER.getVelocity。
+   注意：本次构建用的 shaolib（curse.maven:shaolib-1427600:9028490）的 jar 不在本地 gradle 缓存里，
+   无法反编译确认 shaolib 内部是否会自己根据发射位置补加 sub-level 速度。从调用方式（已经传世界坐标、
+   显式速度）看，几乎可以确定不会；如需百分百确认，需要看 shaolib 的 ShaolibProjectiles.spawn 源码。
+
+======================================================================
+三、本模组里与 Sable 速度相关的现有代码
+======================================================================
+compat/sable/CBCMSSableCompat.java 里只有 findTarget / trackTarget 用了 Sable.HELPER.getVelocity，
+这是给巡飞弹（AbstractRackedLoiteringRocketProjectile）追踪"目标"载具速度用的，与发射时继承己方载具速度无关。
+CBCMSSableCompat.init() 也没有注册任何"发射时加速度"的处理。
+
+======================================================================
+四、如果以后要实现继承（只是思路，本次未改代码）
+======================================================================
+在各自 shoot(...) 之后、addFreshEntity 之前（或 dual cannon 计算 velocity 时），
+用发射点的 plot 坐标取载具在该点的速度（含角速度分量）并换算到每 tick：
+    Vec3 shipVel = Sable.HELPER.getVelocity(level, subLevel, plotSpawnPos)   // 单位为 m/s
+    projectile.setDeltaMovement(projectile.getDeltaMovement() + shipVel * 0.05)
+注意 Sable kick 时会对 deltaMovement 做 transformNormal 旋转：如果在 kick 之前加，加进去的必须是
+plot（局部）坐标系下的向量，否则会被再旋转一次；更稳妥的是在 addFreshEntity 之后再加世界坐标系速度。
+最好通过 CBCMSCompatTransformers 加一个 handler，避免对 Sable 的硬依赖。
