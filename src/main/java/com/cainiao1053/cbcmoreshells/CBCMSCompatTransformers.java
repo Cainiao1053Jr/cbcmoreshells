@@ -199,33 +199,23 @@ public class CBCMSCompatTransformers {
     }
 
     /**
-     * Adds the velocity of the sublevel the projectile was spawned on to its motion. Call it after shooting and
-     * before {@code addFreshEntity}, while the projectile is still in plot space: the velocity is added in the
-     * sublevel's frame, and Sable turns the whole motion into world space when it moves the entity out.
+     * CBC (5.11.7 and later) adds the sublevel's full velocity to every cannon projectile when Sable moves it out
+     * of the sublevel. Call this after shoot and before {@code addFreshEntity}, while the projectile is still in
+     * plot space: it takes off in advance the part of that velocity that is not along {@code axis}, so only the
+     * part along the axis is left once CBC has added it. {@code axis} is in the sublevel's frame. The final speed
+     * along the axis is kept at no less than {@code minSpeedFraction} of the launch speed, so a vehicle moving
+     * against the launch cannot stop or reverse the projectile.
      */
-    public static void inheritSublevelVelocity(Entity projectile) {
-        projectile.setDeltaMovement(inheritSublevelVelocity(projectile.level(), projectile.position(),
-                projectile.getDeltaMovement(), true));
-    }
-
-    /**
-     * Like {@link #inheritSublevelVelocity(Entity)}, but only the part of the sublevel's velocity along {@code axis}
-     * is added; the sideways part is dropped, so the projectile keeps heading along {@code axis}. {@code axis} is in
-     * the sublevel's frame. The speed along the axis is kept at no less than {@code minSpeedFraction} of the launch
-     * speed, so a vehicle moving against the launch direction cannot stop or reverse the projectile.
-     */
-    public static void inheritSublevelVelocityAlong(Entity projectile, Vec3 axis, double minSpeedFraction) {
+    public static void cancelSublevelVelocityAcross(Entity projectile, Vec3 axis, double minSpeedFraction) {
         Vec3 ship = getSublevelVelocity(projectile.level(), projectile.position(), true);
         if (ship.lengthSqr() < 1.0e-12 || axis.lengthSqr() < 1.0e-8) return;
         Vec3 dir = axis.normalize();
         Vec3 motion = projectile.getDeltaMovement();
         double launchSpeed = motion.dot(dir);
         double newSpeed = Math.max(launchSpeed + ship.dot(dir), launchSpeed * minSpeedFraction);
-        Vec3 newMotion = motion.add(dir.scale(newSpeed - launchSpeed));
-        projectile.setDeltaMovement(newMotion);
-        // As Projectile.shoot does, so the rotation Sable turns into world space matches the new motion.
-        projectile.setYRot((float) (Math.atan2(newMotion.x, newMotion.z) * (180.0 / Math.PI)));
-        projectile.setXRot((float) (Math.atan2(newMotion.y, newMotion.horizontalDistance()) * (180.0 / Math.PI)));
+        // The motion wanted once CBC has added the ship's velocity.
+        Vec3 target = motion.add(dir.scale(newSpeed - launchSpeed));
+        projectile.setDeltaMovement(target.subtract(ship));
     }
 
     public interface sublevelVelocityHandler {

@@ -81,4 +81,9 @@ public class HEBouncingBombProjectile extends AbstractBouncingProjectile {
 		return CBCMSMunitionPropertiesHandlers.RACKED_PROJECTILE.getPropertiesOf(this);
 	}
 
+	@Override
+	public boolean keepsFullLauncherVelocity() {
+		return true;
+	}
+
 }

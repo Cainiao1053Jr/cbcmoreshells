@@ -234,7 +234,6 @@ public class MountedPackageSliderContraption extends AbstractMountedCannonContra
 
 		projectile.setPos(spawnPos);
 		projectile.shoot(dir.x, dir.y, dir.z, this.getMuzzleVelocity(), this.cannonMaterial.properties().spread());
-		CBCMSCompatTransformers.inheritSublevelVelocity(projectile);
 		projectile.xRotO = projectile.getXRot();
 		projectile.yRotO = projectile.getYRot();
 		projectile.addUntouchableEntity(entity, 6);

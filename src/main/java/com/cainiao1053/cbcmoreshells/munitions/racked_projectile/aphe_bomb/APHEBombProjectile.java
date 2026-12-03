@@ -81,4 +81,9 @@ public class APHEBombProjectile extends FuzedRackedProjectile {
 		return CBCMSMunitionPropertiesHandlers.RACKED_PROJECTILE.getPropertiesOf(this);
 	}
 
+	@Override
+	public boolean keepsFullLauncherVelocity() {
+		return true;
+	}
+
 }

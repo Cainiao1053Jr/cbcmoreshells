@@ -219,6 +219,7 @@ public abstract class FuzedRackedProjectileBlock<BLOCK_ENTITY extends FuzedBlock
 				Vec3 initVel = getInitialVelDir(state);
 				projectile.setPos(pos.getX() + 1.5*initVel.x,pos.getY(),pos.getZ() + 1.5*initVel.z);
 				projectile.shoot(initVel.x, initVel.y - 0.1 + getVerticalInitVelRefine(), initVel.z, 0.3f + extraInitVel(), 10f);
+				projectile.setLauncherVelocity(new Vec3(initVel.x, initVel.y - 0.1 + getVerticalInitVelRefine(), initVel.z));
 				level.addFreshEntity(projectile);
 				playSoundForLaunching(level, pos);
 				//level.setBlock(pos, Blocks.AIR.defaultBlockState(),2);

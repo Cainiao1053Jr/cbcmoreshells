@@ -1,5 +1,6 @@
 package com.cainiao1053.cbcmoreshells.munitions.big_cannon;
 
+import com.cainiao1053.cbcmoreshells.CBCMSCompatTransformers;
 import com.cainiao1053.cbcmoreshells.cannon_control.contraption.MountedTorpedoTubeContraption;
 import com.cainiao1053.cbcmoreshells.munitions.big_cannon.config.TorpedoProjectilePropertiesComponent;
 import com.mojang.math.Constants;
@@ -276,6 +277,14 @@ public abstract class AbstractCannonTorpedoProjectile extends AbstractCannonProj
 	public float getBuoyancyFactor(){return this.getBigCannonProjectileProperties().buoyancyFactor();}
 	public float getTorpedoSpeed(){return this.getBigCannonProjectileProperties().torpedoSpeed();}
 	public float getTorpedoSpread(){return this.getBigCannonProjectileProperties().torpedoSpread();}
+
+	/**
+	 * Call after shoot and before addFreshEntity, with the tube axis in the sublevel's frame: the sideways part
+	 * of the vehicle's velocity is cancelled, so the torpedo keeps the tube's heading.
+	 */
+	public void setLauncherVelocity(Vec3 axis) {
+		CBCMSCompatTransformers.cancelSublevelVelocityAcross(this, axis, 0.1);
+	}
 
 
 

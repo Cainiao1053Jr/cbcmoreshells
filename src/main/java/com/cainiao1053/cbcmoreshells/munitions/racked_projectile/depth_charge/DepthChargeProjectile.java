@@ -97,4 +97,9 @@ public class DepthChargeProjectile extends AbstractDepthChargeProjectile {
 		return CBCMSMunitionPropertiesHandlers.RACKED_SHRAPNEL_PROJECTILE.getPropertiesOf(this);
 	}
 
+	@Override
+	public boolean keepsFullLauncherVelocity() {
+		return true;
+	}
+
 }

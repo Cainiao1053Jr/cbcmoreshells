@@ -1,6 +1,5 @@
 package com.cainiao1053.cbcmoreshells.cannon_control.contraption;
 
-import com.cainiao1053.cbcmoreshells.CBCMSCompatTransformers;
 import com.cainiao1053.cbcmoreshells.cannon_control.cannon_types.CBCMSCannonContraptionTypes;
 import com.cainiao1053.cbcmoreshells.cannons.dual_cannon.breeches.quick_firing_breech.DualCannonQuickfiringBreechBlockEntity;
 import com.cainiao1053.cbcmoreshells.cannons.projectile_rack.IProjectileRackBlockEntity;
@@ -487,7 +486,7 @@ public class MountedProjectileRackContraption extends AbstractMountedCannonContr
 			projectile.setChargePower(propelCtx.chargesUsed);
 			//AbstractRackedProjectile projectile1 = projectile;
 			projectile.shoot(vec.x, vec.y, vec.z, initVel, projectile.projectileSpread());
-			CBCMSCompatTransformers.inheritSublevelVelocity(projectile);
+			projectile.setLauncherVelocity(vec);
 			//projectile1.shoot(vec.x, vec.y, vec.z, projectile.initialVelocity()+0.1f, projectile.projectileSpread());
 			projectile.xRotO = projectile.getXRot();
 			projectile.yRotO = projectile.getYRot();
@@ -563,7 +562,7 @@ public class MountedProjectileRackContraption extends AbstractMountedCannonContr
 		p.setPos(spawnPos.add(vecRot));
 		p.setChargePower(chargesUsed);
 		p.shoot(vec.x, vec.y, vec.z, initVelMag, p.projectileSpread()+0.5f);
-		CBCMSCompatTransformers.inheritSublevelVelocity(p);
+		p.setLauncherVelocity(vec);
 		p.xRotO = p.getXRot();
 		p.yRotO = p.getYRot();
 		p.addUntouchableEntity(entity, 6);

@@ -1,5 +1,6 @@
 package com.cainiao1053.cbcmoreshells.munitions.racked_projectile;
 
+import com.cainiao1053.cbcmoreshells.CBCMSCompatTransformers;
 import com.cainiao1053.cbcmoreshells.munitions.racked_projectile.config.RackedProjectilePropertiesComponent;
 import com.mojang.math.Constants;
 import net.minecraft.core.BlockPos;
@@ -288,6 +289,23 @@ public abstract class AbstractRackedProjectile extends AbstractCannonProjectile 
 	public float initialVelocity(){return this.getRackedProjectileProperties().initialVel();}
 	public float projectileSpread(){return this.getRackedProjectileProperties().projectileSpread();}
 	public int getReloadTime(){return this.getRackedProjectileProperties().reloadTime();}
+
+	/**
+	 * Whether the projectile keeps the launching vehicle's full velocity. Unpowered (gravity) munitions do, so a
+	 * bomb dropped from a moving aircraft carries its speed; the rest keep only the part along the launch axis.
+	 */
+	public boolean keepsFullLauncherVelocity() {
+		return false;
+	}
+
+	/**
+	 * Call after shoot and before addFreshEntity, with the launch axis in the sublevel's frame. Unless the
+	 * projectile keeps the vehicle's full velocity, the sideways part of it is cancelled.
+	 */
+	public void setLauncherVelocity(Vec3 axis) {
+		if (this.keepsFullLauncherVelocity()) return;
+		CBCMSCompatTransformers.cancelSublevelVelocityAcross(this, axis, 0.1);
+	}
 
 	@Nonnull protected abstract RackedProjectilePropertiesComponent getRackedProjectileProperties();
 
