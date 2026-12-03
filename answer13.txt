@@ -1,0 +1,200 @@
+任务（在 answer12 基础上，只做降级，不读 CBC 配置）：
+  - 发射仍然用 shoot；新增 setLauncherVelocity，只负责切掉横向速度（抵消 CBC kick 时加的横向分量）；
+  - package slider：直接删掉 cbcms 之前加的速度继承；
+  - projectile rack：每个具体炮弹类用一个 boolean 方法决定是否保留全速；重力弹保留，其余不保留；
+  - torpedo tube：全部切掉横向速度。
+本文件只给方案，未改代码。
+
+======================================================================
+一、前提（answer12 的结论）
+======================================================================
+CBC 5.11.7+ 的 EntitySubLevelUtilMixin 会在 Sable kick（addFreshEntity）时，给所有 AbstractCannonProjectile
+加一份完整的载具速度 v_ship（世界坐标）。本模组的所有炮弹实体都是 AbstractCannonProjectile，所以：
+  - 我们自己什么都不加 → 最终 = R·v_launch + v_ship（全速度，一份）
+  - 想只留轴向 → 在 kick 之前，在 plot 坐标系里预先减掉 v_ship 的横向分量（并且不再加轴向分量）
+按要求，这里假定 CBC 一定会加这份速度，不读 sableProjectilesInheritPhysicsObjectVelocity。
+
+======================================================================
+二、CBCMSCompatTransformers：新增一个函数，替换原来的两个 inherit
+======================================================================
+新增：
+
+    /**
+     * CBC (5.11.7 and later) adds the sublevel's full velocity to every cannon projectile when Sable moves it out
+     * of the sublevel. Call this after shoot and before addFreshEntity: it takes off in advance the part of that
+     * velocity that is not along {@code axis}, so only the part along the axis is left once CBC has added it.
+     * {@code axis} is in the sublevel's frame. The final speed along the axis is kept at no less than
+     * {@code minSpeedFraction} of the launch speed, so a vehicle moving against the launch cannot stop or
+     * reverse the projectile.
+     */
+    public static void cancelSublevelVelocityAcross(Entity projectile, Vec3 axis, double minSpeedFraction) {
+        Vec3 ship = getSublevelVelocity(projectile.level(), projectile.position(), true);
+        if (ship.lengthSqr() < 1.0e-12 || axis.lengthSqr() < 1.0e-8) return;
+        Vec3 dir = axis.normalize();
+        Vec3 motion = projectile.getDeltaMovement();
+        double launchSpeed = motion.dot(dir);
+        double newSpeed = Math.max(launchSpeed + ship.dot(dir), launchSpeed * minSpeedFraction);
+        // The motion we want once CBC has added the ship's velocity.
+        Vec3 target = motion.add(dir.scale(newSpeed - launchSpeed));
+        projectile.setDeltaMovement(target.subtract(ship));
+    }
+
+  推导（不触发下限时）：
+      plot 里设成  v_launch + v_axial − v_ship = v_launch − v_lateral   ← "横向叠加速度投影的反向"
+      kick 后      R·(v_launch − v_lateral) + v_ship = R·(v_launch + v_axial)        ✔ 只剩轴向
+  触发下限时 target 里多一项沿轴向的修正，公式已经包含，不用单独处理。
+
+  不需要改朝向：
+    - shoot 已经按发射方向设了 yRot/xRot，最终速度方向（发射方向 + 沿轴的分量）与它几乎一致；
+    - kick 后 CBC 的 @WrapMethod 会按最终 deltaMovement 再重算一次 yRot/xRot。
+    调用处原来的 xRotO/yRotO 两行保持不动。
+
+  不在载具上 / 没装 Sable：getSublevelVelocity 返回 0，函数直接返回，与原版 shoot 结果完全一样。
+
+  原有函数的去留：
+    - inheritSublevelVelocity(Entity)：改完后没人用，删除；
+    - inheritSublevelVelocityAlong(Entity, Vec3, double)：被上面的函数取代，删除；
+    - inheritSublevelVelocity(Level, Vec3, Vec3, boolean)、getSublevelVelocity、sublevelVelocityHandler：
+      dual cannon 还在用（Shaolib 在世界坐标直接生成，不经过 kick），保留。
+    （inheritSublevelVelocity(Entity) 的注释里"Sable turns the whole motion into world space"一类说明一并删掉，
+      避免以后误用造成双倍。）
+
+======================================================================
+三、AbstractRackedProjectile：boolean + setLauncherVelocity
+======================================================================
+文件：munitions/racked_projectile/AbstractRackedProjectile.java
+新增 import com.cainiao1053.cbcmoreshells.CBCMSCompatTransformers;（Vec3 已 import）
+
+    /**
+     * Whether the projectile keeps the launching vehicle's full velocity. Unpowered (gravity) munitions do, so a
+     * bomb dropped from a moving aircraft carries its speed; the rest keep only the part along the launch axis.
+     */
+    public boolean keepsFullLauncherVelocity() {
+        return false;
+    }
+
+    /**
+     * Call after shoot and before addFreshEntity, with the launch axis in the sublevel's frame. Unless the
+     * projectile keeps the vehicle's full velocity, the sideways part of it is cancelled.
+     */
+    public void setLauncherVelocity(Vec3 axis) {
+        if (this.keepsFullLauncherVelocity()) return;
+        CBCMSCompatTransformers.cancelSublevelVelocityAcross(this, axis, 0.1);
+    }
+
+  keepsFullLauncherVelocity() 返回 true 时什么都不做：CBC 在 kick 时已经加了一份完整速度。
+
+具体炮弹类覆写为 true（按你的要求写在具体类里，每个类加 3 行）：
+    @Override
+    public boolean keepsFullLauncherVelocity() { return true; }
+
+  重力弹（保留全速，覆写为 true）：
+    he_bomb/HEBombProjectile
+    aphe_bomb/APHEBombProjectile
+    he_bouncing_bomb/HEBouncingBombProjectile
+    aphe_bouncing_bomb/APHEBouncingBombProjectile
+    depth_charge/DepthChargeProjectile
+    racked_torpedo/RackedTorpedoProjectile         ← 需要你确认（见第六节第 1 点）
+  有推进的（不保留，用默认 false，什么都不用写）：
+    HERocketProjectile、APHERocketProjectile（AbstractRackedRocketProjectile，有 thrustTime 推进）
+    DualHERocketProjectile、DualAPHERocketProjectile（AbstractDualRackedRocketProjectile）
+    HELoiteringRocketProjectile、APHELoiteringRocketProjectile（AbstractRackedLoiteringRocketProjectile）
+  以后新增弹药默认不保留；新增重力弹时记得在类里覆写为 true。
+
+======================================================================
+四、AbstractCannonTorpedoProjectile：setLauncherVelocity（全部切横向）
+======================================================================
+文件：munitions/big_cannon/AbstractCannonTorpedoProjectile.java
+新增 import com.cainiao1053.cbcmoreshells.CBCMSCompatTransformers;
+
+    /**
+     * Call after shoot and before addFreshEntity, with the tube axis in the sublevel's frame: the sideways part
+     * of the vehicle's velocity is cancelled, so the torpedo keeps the tube's heading.
+     */
+    public void setLauncherVelocity(Vec3 axis) {
+        CBCMSCompatTransformers.cancelSublevelVelocityAcross(this, axis, 0.1);
+    }
+
+  不加 boolean：所有从 torpedo tube 发射的东西（包括 AirdroppedTorpedoProjectile、AirdroppedShrapnelTorpedoProjectile、
+  AbstractReductiveTorpedoProjectile 的子类）都切掉横向。
+
+======================================================================
+五、调用处
+======================================================================
+1) MountedTorpedoTubeContraption.java:419-421
+       projectile.shoot(vec.x, vec.y, vec.z, torpVel, projectile.getTorpedoSpread());
+     - // Only the vehicle's velocity along the tube is inherited, so the torpedo keeps the tube's heading.
+     - CBCMSCompatTransformers.inheritSublevelVelocityAlong(projectile, vec, 0.1);
+     + projectile.setLauncherVelocity(vec);
+   删掉文件顶部 CBCMSCompatTransformers 的 import（改完后不再使用，编译时确认）。
+
+2) MountedProjectileRackContraption.java:489-490（主发射）
+       projectile.shoot(vec.x, vec.y, vec.z, initVel, projectile.projectileSpread());
+     - CBCMSCompatTransformers.inheritSublevelVelocity(projectile);
+     + projectile.setLauncherVelocity(vec);
+   MountedProjectileRackContraption.java:565-566（multiShoot，双联火箭第二发）
+       p.shoot(vec.x, vec.y, vec.z, initVelMag, p.projectileSpread()+0.5f);
+     - CBCMSCompatTransformers.inheritSublevelVelocity(p);
+     + p.setLauncherVelocity(vec);
+   这两处都在各自的 setPos 之后，取的载具速度和 CBC kick 时取的是同一点，抵消是精确的。
+   删掉第 3 行 CBCMSCompatTransformers 的 import（编译时确认）。
+
+3) FuzedRackedProjectileBlock.java:221（红石直接投放）
+       projectile.shoot(initVel.x, initVel.y - 0.1 + getVerticalInitVelRefine(), initVel.z, 0.3f + extraInitVel(), 10f);
+     + projectile.setLauncherVelocity(new Vec3(initVel.x, initVel.y - 0.1 + getVerticalInitVelRefine(), initVel.z));
+       level.addFreshEntity(projectile);
+   Vec3 已 import；projectile 是 FuzedRackedProjectile（继承 AbstractRackedProjectile）。
+   结果：炸弹、跳弹、深弹、挂架鱼雷（重力弹）保持现在的全速度（由 CBC 加）；
+         HE/APHE 单发火箭（directDrop 为 true）切掉横向。巡飞弹、双联火箭的 directDrop 为 false，不走这里。
+
+4) MountedPackageSliderContraption.java:237
+     - CBCMSCompatTransformers.inheritSublevelVelocity(projectile);
+   只删这一行，shoot 和后面的 xRotO/yRotO、addFreshEntity 不变。最终由 CBC 加一份全速度。
+   删掉第 3 行 CBCMSCompatTransformers 的 import（文件里没有别处使用，编译时确认）。
+
+5) 不改：MountedDualCannonContraption（Shaolib，世界坐标生成，不经过 kick，只有我们加的一份）、
+         TorpedoProjectileBlock / RackedProjectileBlock 的 onBlockExplode（只有 CBC 的一份）、
+         CBCMSSableCompat。
+
+======================================================================
+六、注意事项和需要你确认的点
+======================================================================
+1.【需要确认】挂架鱼雷 RackedTorpedoProjectile 算不算重力弹：
+   它在空中没有推进（只有重力和空气阻力），入水后才按 steadyStateVel 推进，和 torpedo tube 的鱼雷一样
+   入水后航向跟着速度方向走。
+   - 算重力弹（true，本方案默认）：从飞机投放时带着飞机的前进速度，入水后航向 = 入水时的水平速度方向，
+     即大致朝飞机飞行方向，而不一定是挂架朝向。
+   - 不算（false）：和 torpedo tube 一样切掉横向，航向沿挂架朝向；但从飞机侧挂/朝下投放时会失去前进速度。
+   真实空投鱼雷是前者。若改为 false，只需删掉 RackedTorpedoProjectile 里的覆写。
+
+2. 已知限制（降级方案的代价）：方案假定 CBC 一定会加一份速度。若服主把 CBC 的
+   sableProjectilesInheritPhysicsObjectVelocity 设为 false，或用的 CBC 低于 5.11.7：
+     - rack 的火箭 / 鱼雷：会得到 "v_launch − v_lateral"，横向分量方向反了；
+     - 重力弹、package slider：完全不继承载具速度。
+   以后要支持，按 answer12 第三节第 3 点加一个 CBC 配置判断即可，调用处不用动。
+
+3. 下限 0.1 的含义：载具沿发射反方向运动、速度大于发射速度时，沿轴的世界速度最少保留发射速度的 10%，
+   不会倒飞或停住。红石投放的火箭初速只有 0.3（+extraInitVel），这种情况更容易触发。
+
+4. 重力弹走 CBC 的全速度，与现在的唯一区别是：现在 rack 发射的重力弹是双倍，改后是一份；
+   红石投放的重力弹本来就是一份，不变。
+
+======================================================================
+七、改动清单
+======================================================================
+  CBCMSCompatTransformers.java          + cancelSublevelVelocityAcross(Entity, Vec3, double)
+                                        − inheritSublevelVelocity(Entity)、− inheritSublevelVelocityAlong(...)
+  AbstractRackedProjectile.java         + keepsFullLauncherVelocity()（默认 false）、+ setLauncherVelocity(Vec3)、+ import
+  HEBombProjectile / APHEBombProjectile / HEBouncingBombProjectile / APHEBouncingBombProjectile /
+  DepthChargeProjectile / RackedTorpedoProjectile
+                                        + keepsFullLauncherVelocity() 覆写为 true
+  AbstractCannonTorpedoProjectile.java  + setLauncherVelocity(Vec3)、+ import
+  MountedTorpedoTubeContraption.java    第 420-421 行 → projectile.setLauncherVelocity(vec)；− import
+  MountedProjectileRackContraption.java 第 490、566 行 → setLauncherVelocity(vec)；− import
+  FuzedRackedProjectileBlock.java       第 221 行后 + setLauncherVelocity(...)
+  MountedPackageSliderContraption.java  删第 237 行；− import
+  MountedDualCannonContraption / CBCMSSableCompat / *ProjectileBlock.onBlockExplode：不改
+
+需要你决定：
+  1) 挂架鱼雷 RackedTorpedoProjectile 是否算重力弹（第六节第 1 点，本方案默认算）；
+  2) 方法名用 setLauncherVelocity（按这次 prompt 的写法；answer10/11 里写的是 setLaunchVelocity），确认即可。
