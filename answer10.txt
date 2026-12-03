@@ -1,0 +1,277 @@
+任务：整合包里出现"有人给 shoot 增加了转换，导致载具速度被叠加两次"。
+  1) 再查一遍是否有人 mixin 了 Projectile.shoot；
+  2) 查 Create Big Cannons 本体是否对发射做了统一处理；
+  3) 如果都没有，把设置速度的代码从 shoot 独立出来，放进各自炮弹基类的 setLaunchVelocity()，
+     参数、过程（含随机散布）都和 shoot 一样，并在方法里直接调用 compat 转换。
+本文件只给检查结果和方案，未改代码。
+
+======================================================================
+一、检查结果
+======================================================================
+检查范围（开发环境里能拿到的 jar，全部解包后对 class 常量池做 grep，再用 javap 反编译确认）：
+  - 本模组源码 src/
+  - libs/createbigcannons-5.11.3.jar（CBC 本体）
+  - Sable 2.0.6（~/.gradle 缓存里的 sable-common-1.21.1-2.0.6.jar）
+  - libs/aeronautics-1.3.0.jar，以及它内嵌的 aeronautics / simulated / offroad 三个 jar
+  - NeoForge 21.1.248 源码里的原版 Projectile.java
+注意：整合包本身的 mods 文件夹不在这台机器上，所以"整合包里具体是哪个 mod"没法在这里直接查出来，
+      第五节给出了在整合包里定位它的办法。
+
+1. 本模组：没有任何 mixin 碰 Projectile.shoot
+   cbcmoreshells.mixins.json 里只有 CannonMountPointMixin、MunitionFuzingRecipeMixin、
+   AbstractBigCannonProjectileMixin（只在 tick TAIL 发尾迹/水花包）、CompatMountPointMixin、FilteringBehaviourAccessor。
+   本模组的炮弹类也都没有覆写 shoot / getMovementToShoot。
+   （TorpedoCannonMountPointMixin.java 存在，但没写进 mixins.json，不生效。）
+
+2. 本模组目前的发射点和载具速度继承（都是"先 shoot，再在 plot 坐标系里加载具速度，然后 addFreshEntity"）：
+     MountedProjectileRackContraption.java:489-490   rack 主发射：shoot + inheritSublevelVelocity(projectile)
+     MountedProjectileRackContraption.java:565-566   multiShoot（双联火箭第二发）：shoot + inheritSublevelVelocity(p)
+     MountedPackageSliderContraption.java:236-237    package slider：shoot + inheritSublevelVelocity(projectile)
+     MountedTorpedoTubeContraption.java:419-421      鱼雷：shoot + inheritSublevelVelocityAlong(projectile, vec, 0.1)
+     FuzedRackedProjectileBlock.java:221             挂架方块收到红石直接投放：只有 shoot，没有速度继承
+     MountedDualCannonContraption.java:619           双联炮：走 Shaolib，不是实体 shoot，在世界坐标里加载具速度
+   也就是说：只要整合包里有别的东西在 shoot 里（或 shoot 之后）再加一次载具速度，
+   rack / slider / 鱼雷就会被加两次——和你看到的现象一致。
+
+3. CBC 本体（5.11.3）：没有 mixin shoot，也没有统一的发射处理
+   - createbigcannons.mixins.json 里没有任何针对 Projectile 的 mixin。
+   - AbstractCannonProjectile / AbstractBigCannonProjectile / AbstractAutocannonProjectile 都没有覆写 shoot，
+     直接用原版 Projectile.shoot。
+   - MountedBigCannonContraption.fireShot：setPos → setChargePower → shoot(x,y,z,chargesUsed,spread)
+     → xRotO/yRotO → addUntouchableEntity → addFreshEntity。中间没有任何载具速度继承，
+     也没有调用 CBCCompatTransformers。MountedAutocannonContraption.fireShot 相同。
+   - CBCCompatTransformers 只有 5 类钩子：BlockPos / Vec3 位置转换、Normal 法线转换、
+     ProjectileFallHandler、ProjectileGroundingHandler。没有"发射速度"这类钩子，
+     CBC 自己的 compat/sable/SableCompat.init() 也只注册这 5 类。
+   → CBC 本体没有可以挂靠的"统一发射处理"，需要我们自己做。
+   注意：build.gradle 实际依赖的是 curse.maven 的 cbc_file_id=8303106，本地 Gradle 缓存里没有这个文件，
+         所以我核对的是 libs 里的 5.11.3。如果整合包里的 CBC 版本更新，第五节的方法也能确认它有没有加。
+
+4. 原版 1.21.1 Projectile.shoot 的完整过程（NeoForge 21.1.248 源码）：
+     public void shoot(double x, double y, double z, float velocity, float inaccuracy) {
+         Vec3 vec3 = this.getMovementToShoot(x, y, z, velocity, inaccuracy);
+         this.setDeltaMovement(vec3);
+         this.hasImpulse = true;
+         double d0 = vec3.horizontalDistance();
+         this.setYRot((float)(Mth.atan2(vec3.x, vec3.z) * 180.0F / (float)Math.PI));
+         this.setXRot((float)(Mth.atan2(vec3.y, d0) * 180.0F / (float)Math.PI));
+         this.yRotO = this.getYRot();
+         this.xRotO = this.getXRot();
+     }
+     public Vec3 getMovementToShoot(double x, double y, double z, float velocity, float inaccuracy) {
+         return new Vec3(x, y, z).normalize()
+             .add(this.random.triangle(0.0, 0.0172275 * inaccuracy),
+                  this.random.triangle(0.0, 0.0172275 * inaccuracy),
+                  this.random.triangle(0.0, 0.0172275 * inaccuracy))
+             .scale(velocity);
+     }
+   注意 getMovementToShoot 在 1.21.1 是独立的 public 方法，别人也可能 mixin 它，所以新方法里把它也内联。
+
+5. Sable 2.0.6：有一个 Projectile mixin，但不是 shoot 本身
+   dev/ryanhcode/sable/mixin/entity/projectile/ProjectileMixin：
+     - @WrapOperation(method = "shootFromRotation", target = Projectile.shoot)：
+       射手骑在载具上时，把方向从载具局部转到世界坐标再调 shoot；
+     - @Inject(method = "shootFromRotation", at = TAIL)：射手在载具上时补速度。
+   只作用于 shootFromRotation（玩家射箭、扔东西那条路径）。我们的发射全都是直接调 shoot，不经过 shootFromRotation，不受影响。
+
+6. Sable 2.0.6 的 kick（addFreshEntity 时把实体从 plot 挪到世界）：
+   entity_kicking/ServerLevelMixin → EntitySubLevelUtil.kickEntity(subLevel, entity)：
+     - 位置：logicalPose.transformPosition(pos)
+     - 速度：deltaMovement = logicalPose.transformNormal(deltaMovement) + extra
+       其中 extra 只在 "entity instanceof AbstractHurtingProjectile && accelerationPower == 0" 时
+       才等于载具在该点的速度 ×0.05，否则为 0。
+     - 之后 lookAt 转朝向；AbstractArrow 再按速度重算 yRot/xRot。
+   CBC 的 AbstractCannonProjectile 继承的是 Projectile，不是 AbstractHurtingProjectile，
+   所以在 Sable 2.0.6 下 kick 不会给我们的炮弹加载具速度，只做旋转。这也是当初我们自己加继承的原因。
+
+7. Aeronautics 1.3.0（含 simulated / offroad）：没有 mixin Projectile.shoot。
+   和炮弹有关的只有 potato_cannon_projectiles/PotatoProjectileEntityMixin（Create 土豆炮），与 CBC 无关。
+
+结论：
+  - 在这台机器上能拿到的 CBC、Sable、Aeronautics 里，都没有人 mixin Projectile.shoot；
+    CBC 本体也没有统一的发射/速度处理。
+  - 所以整合包里叠加的那次速度来自整合包里的其它东西，最可能是：
+    (a) 某个 CBC×Sable 联动/附属 mod 对 Projectile.shoot（或 getMovementToShoot）做了 mixin，
+        给 CBC 的炮弹加载具速度（它本意是修 CBC 自己的大炮，但我们的炮弹类也继承 Projectile.shoot，于是一起被加了）；
+    (b) 整合包用的 Sable / CBC 比 2.0.6 / 5.11.3 新，在 kick 或 fireShot 里加了继承。
+  - 对 (a)：按第三节把设置速度的代码独立成 setLaunchVelocity，我们的炮弹不再调用 shoot / getMovementToShoot，
+    别人对这两个方法的任何 mixin 都碰不到我们，叠加就消失。
+  - 对 (b)：如果是 kick（addFreshEntity）阶段加的，setLaunchVelocity 改不了，需要按第五节确认后再处理（见第四节第 1 点）。
+
+======================================================================
+二、为什么不用 CBC 本体的 CBCCompatTransformers 做转换
+======================================================================
+你要求"方法里直接调用 cbc 本体的转换等 compat"。查下来 CBC 本体的转换不能直接用在这里：
+  - CBC 没有速度钩子（见一.3）。
+  - CBC 的 transformVec3 / transformLocationNormal 是"plot → 世界"的位置/方向转换。
+    我们的 rack / slider / 鱼雷是在 plot 坐标系里 setPos + 设速度，然后由 Sable kick 统一转到世界坐标；
+    如果在 setLaunchVelocity 里再调 transformLocationNormal 转一次方向，kick 时又会再转一次，方向就转了两次。
+    （双联炮那边能用 CBC 的转换，是因为 Shaolib 直接在世界坐标生成，没有 kick 这一步。）
+  所以 setLaunchVelocity 里调用的是本模组的 CBCMSCompatTransformers（它就是把 Sable 包起来的 compat 层，
+  已经有 inheritSublevelVelocity / inheritSublevelVelocityAlong）。以后换物理 mod 或 CBC 加了速度钩子，
+  只改 CBCMSCompatTransformers / setLaunchVelocity 一处，调用处不用动，满足"方便维护"。
+
+======================================================================
+三、实现方案
+======================================================================
+原则：
+  - 签名和 shoot 完全一样：setLaunchVelocity(double x, double y, double z, float velocity, float inaccuracy)
+  - 过程和 shoot 完全一样（含随机散布），但不调用 this.shoot 也不调用 this.getMovementToShoot，
+    散布公式内联（random.triangle(0, 0.0172275 * inaccuracy) ×3），保证别人对这两个方法的 mixin 都碰不到；
+  - 最后直接调 compat 加载具速度；rotO 放在 compat 之后赋值（鱼雷的 compat 会改 yRot/xRot）；
+  - 行为与现在"shoot + inherit + 调用处设 rotO"逐行等价，在没有别的 mod 干扰时，弹道与现在完全一致。
+
+1) AbstractRackedProjectile（munitions/racked_projectile/AbstractRackedProjectile.java）
+   Mth、Vec3 已经 import，需要新增 import com.cainiao1053.cbcmoreshells.CBCMSCompatTransformers;
+
+    /**
+     * Sets the launch motion the way {@link #shoot} does, random spread included, without calling shoot or
+     * getMovementToShoot, so mixins other mods put on those methods do not touch it. Then adds the velocity
+     * of the vehicle the projectile is launched from. Call it while the projectile is still in plot space,
+     * before addFreshEntity.
+     */
+    public void setLaunchVelocity(double x, double y, double z, float velocity, float inaccuracy) {
+        double deviation = 0.0172275 * (double) inaccuracy;
+        Vec3 motion = new Vec3(x, y, z).normalize()
+            .add(this.random.triangle(0.0, deviation),
+                 this.random.triangle(0.0, deviation),
+                 this.random.triangle(0.0, deviation))
+            .scale(velocity);
+        this.setDeltaMovement(motion);
+        this.hasImpulse = true;
+        double horizontal = motion.horizontalDistance();
+        this.setYRot((float) (Mth.atan2(motion.x, motion.z) * 180.0F / (float) Math.PI));
+        this.setXRot((float) (Mth.atan2(motion.y, horizontal) * 180.0F / (float) Math.PI));
+        CBCMSCompatTransformers.inheritSublevelVelocity(this);
+        this.yRotO = this.getYRot();
+        this.xRotO = this.getXRot();
+    }
+
+2) AbstractPackageShellProjectile（munitions/package_slider/AbstractPackageShellProjectile.java）
+   方法体与 1) 完全相同（含 inheritSublevelVelocity(this)），同样新增 CBCMSCompatTransformers 的 import。
+
+3) AbstractCannonTorpedoProjectile（munitions/big_cannon/AbstractCannonTorpedoProjectile.java）
+   前半段与 1) 相同，只有 compat 一行不同（保持 answer9 的"只继承发射管轴向分量"）：
+
+    public void setLaunchVelocity(double x, double y, double z, float velocity, float inaccuracy) {
+        ...（同 1）直到 setXRot）...
+        // Only the vehicle's velocity along the tube is inherited, so the torpedo keeps the tube's heading.
+        CBCMSCompatTransformers.inheritSublevelVelocityAlong(this, new Vec3(x, y, z), 0.1);
+        this.yRotO = this.getYRot();
+        this.xRotO = this.getXRot();
+    }
+   轴向用参数 (x, y, z)，就是现在调用处传的 vec，与现在完全一致；inheritSublevelVelocityAlong 内部会 normalize。
+   AbstractReductiveTorpedoProjectile 等子类不用改，自动继承。
+   若以后要做 answer9 第四节第 4 点（空投鱼雷继承全速度），就在这里按 inheritsFullSublevelVelocity() 分支，调用处不变。
+
+   三处的公共部分（散布 + 设速度 + 设朝向）如果不想写三遍，可以抽一个静态方法
+   CBCMSCompatTransformers.applyShootMotion(Projectile p, x, y, z, velocity, inaccuracy)
+   （random 是 protected，静态方法里用 p.getRandom()，返回的是同一个 RandomSource；hasImpulse 是 public，可以直接设；
+   xRotO/yRotO 也是 public）。
+   为了"整个过程和 shoot 相同"、一眼可对照，推荐就按上面在三个基类各写一份（每份十几行）。
+
+4) 调用处替换（只是把 shoot + inherit 换成一行，后面的 xRotO/yRotO 两行变成多余，可删可留，留着结果也一样）：
+
+   MountedProjectileRackContraption.java:489-493
+     - projectile.shoot(vec.x, vec.y, vec.z, initVel, projectile.projectileSpread());
+     - CBCMSCompatTransformers.inheritSublevelVelocity(projectile);
+     + projectile.setLaunchVelocity(vec.x, vec.y, vec.z, initVel, projectile.projectileSpread());
+   MountedProjectileRackContraption.java:565-568（multiShoot）
+     - p.shoot(vec.x, vec.y, vec.z, initVelMag, p.projectileSpread()+0.5f);
+     - CBCMSCompatTransformers.inheritSublevelVelocity(p);
+     + p.setLaunchVelocity(vec.x, vec.y, vec.z, initVelMag, p.projectileSpread()+0.5f);
+   MountedPackageSliderContraption.java:236-239
+     - projectile.shoot(dir.x, dir.y, dir.z, this.getMuzzleVelocity(), this.cannonMaterial.properties().spread());
+     - CBCMSCompatTransformers.inheritSublevelVelocity(projectile);
+     + projectile.setLaunchVelocity(dir.x, dir.y, dir.z, this.getMuzzleVelocity(), this.cannonMaterial.properties().spread());
+   MountedTorpedoTubeContraption.java:419-423
+     - projectile.shoot(vec.x, vec.y, vec.z, torpVel, projectile.getTorpedoSpread());
+     - // Only the vehicle's velocity along the tube is inherited ...
+     - CBCMSCompatTransformers.inheritSublevelVelocityAlong(projectile, vec, 0.1);
+     + projectile.setLaunchVelocity(vec.x, vec.y, vec.z, torpVel, projectile.getTorpedoSpread());
+   三个 contraption 文件里 CBCMSCompatTransformers 的 import 是否还要保留：
+     rack / torpedo / slider 文件里若没有别的用处就删掉（slider 第 287 行附近 launchEntitiesInBarrel 不用它，需编译时确认）。
+
+5) 需要你决定：FuzedRackedProjectileBlock.java:221（挂架方块收到红石信号直接投放）
+   现在只有 shoot，没有载具速度继承。
+   A. 改成 projectile.setLaunchVelocity(...)【推荐】：同样不受别人 shoot mixin 影响；
+      挂架装在船上时，投下的炸弹带上船速（物理上正确）。不在载具上时结果和现在完全一样。
+   B. 保持 shoot 不动：行为不变，但在整合包里仍可能被那个 shoot mixin 加速度（只加一次，不是双倍）。
+
+6) 不需要改的：
+   - MountedDualCannonContraption（Shaolib 生成，不走 shoot；它用 CBC 的 transformVec3 / transformLocationNormal
+     转到世界坐标后在世界坐标里加载具速度，不受 shoot mixin 影响）。
+   - CBC 本体的大炮/机炮发射的炮弹（包括本模组注册、但由 CBC 的 MountedBigCannonContraption 发射的
+     ShellessFuzed/ShellessInert 系列）：走的是 CBC 自己的 shoot，我们没有给它们加继承，
+     整合包里那个 mod 给它们加的一次就是唯一的一次，不会双倍。
+   - CBCMSSableCompat 不用改。
+
+======================================================================
+四、风险和边界
+======================================================================
+1. 如果叠加发生在 kick（addFreshEntity）而不是 shoot：
+   比如整合包用的 Sable 比 2.0.6 新，kickEntity 对所有 Projectile 都加载具速度，
+   那 setLaunchVelocity 只是避开了 shoot，叠加仍在。
+   处理办法（先按第五节确认是这种情况再做）：在 CBCMSCompatTransformers 里加一个开关，
+   setLaunchVelocity 里的 inherit 调用先判断"kick 是否已经会加速度"，是则跳过；
+   开关可以按 Sable 版本自动判断，或放进服务端 config 让整合包作者手动关。
+   鱼雷例外：kick 加的是全速度（含横向），会破坏 answer9 的"只继承轴向"，那时需要在 setLaunchVelocity 里先减掉
+   横向分量来抵消，这一步等确认后再细化。
+
+2. 散布随机数：random.triangle 的调用次数、顺序与原版完全一致，用的是同一个 this.random，
+   所以分布与现在完全相同（不是同一个随机序列，因为本来每发就不同）。
+
+3. 有人 mixin 的是 setDeltaMovement / Entity 级别的方法（而不是 shoot）：setLaunchVelocity 也会经过，躲不开。
+   这种概率很低，第五节的导出能看出来。
+
+4. 本模组的炮弹类以后如果有子类覆写 shoot，不会影响 setLaunchVelocity（反之亦然），
+   两者完全独立；shoot 继续保留原版行为，供其它路径（如果有）使用。
+
+======================================================================
+五、在整合包里确认"是谁"（不用改代码）
+======================================================================
+1. Mixin 导出（最直接，能看到 mod 的名字）：
+   在整合包启动器的 JVM 参数里加：
+       -Dmixin.debug.export=true
+   进一次世界后退出，游戏目录下会出现 .mixin.out/class/...，查看
+       .mixin.out/class/net/minecraft/world/entity/projectile/Projectile.class
+   用 javap -c -p -v 打开（JDK 自带），看 shoot(DDDFF)V 和 getMovementToShoot 的方法体：
+   被注入的处理方法名形如 handler$xxx000$<modid>$..., 并带 @MixinMerged(mixin = "某.mod.的.Mixin类名") 注解，
+   直接就能看出是哪个 mod。
+   同样可以看：
+       .mixin.out/class/rbasamoyai/createbigcannons/munitions/AbstractCannonProjectile.class
+       .mixin.out/class/rbasamoyai/createbigcannons/cannon_control/contraption/MountedBigCannonContraption.class
+       .mixin.out/class/net/minecraft/server/level/ServerLevel.class   （addFreshEntity → kick）
+   如果整合包的 Sable 更新过，再看 dev/ryanhcode/sable/api/entity/EntitySubLevelUtil 的 kickEntity 是否还只对
+   AbstractHurtingProjectile 加速度（它不是被 mixin 的类，要直接从 Sable jar 里 javap）。
+
+2. 粗筛 mods 文件夹（Git Bash，在整合包的 mods 目录里执行）：
+       for j in *.jar; do
+         unzip -p "$j" '*.class' 2>/dev/null | grep -aq 'Projectile;shoot(DDDFF)V\|getMovementToShoot' && echo "$j"
+       done
+   "Lnet/.../Projectile;shoot(DDDFF)V" 这种拼在一起的字符串只会出现在 mixin 注解的 target 里
+   （普通方法调用在常量池里是分开存的），所以能筛出"以 shoot 为注入点"的 mod；
+   但 @Inject(method = "shoot") 这种只写方法名的写法筛不出来，以第 1 种为准。
+   jar-in-jar 的 mod 需要先解出 META-INF/jarjar 里的 jar 再筛。
+
+3. 区分"shoot 阶段"还是"kick 阶段"叠加：在同一艘匀速行驶的船上分别用
+     - CBC 原版大炮（只有那个未知 mod 的一次继承）
+     - 本模组 rack
+   各打一发，看初速：rack 比原版多出约一个船速、而原版大炮正常 → 是 shoot 阶段（setLaunchVelocity 能修）；
+   两者都多出一个船速（原版大炮也被加了两次）→ 有两个东西都在加，或在 kick 阶段，需要按第四节第 1 点处理。
+
+======================================================================
+六、改动清单
+======================================================================
+  AbstractRackedProjectile.java           + setLaunchVelocity(...)，+ import CBCMSCompatTransformers
+  AbstractPackageShellProjectile.java     + setLaunchVelocity(...)，+ import CBCMSCompatTransformers
+  AbstractCannonTorpedoProjectile.java    + setLaunchVelocity(...)（compat 用 inheritSublevelVelocityAlong），+ import
+  MountedProjectileRackContraption.java   两处 shoot + inherit → setLaunchVelocity
+  MountedPackageSliderContraption.java    一处 shoot + inherit → setLaunchVelocity
+  MountedTorpedoTubeContraption.java      一处 shoot + inheritAlong → setLaunchVelocity
+  FuzedRackedProjectileBlock.java         （待定，见第三节第 5 点）
+  CBCMSCompatTransformers / CBCMSSableCompat / MountedDualCannonContraption：不改
+
+需要你决定：
+  1) FuzedRackedProjectileBlock 的红石投放是否也改用 setLaunchVelocity（推荐改）；
+  2) 是否先按第五节在整合包里确认来源，再动手；如果确认是 kick 阶段叠加，还需要第四节第 1 点的开关。
