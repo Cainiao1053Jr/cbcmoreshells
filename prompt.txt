@@ -1,2 +1,3 @@
-package slider中的launchEntitiesInBarrel方法在投送实体时，需要再兼容一次sable
-这里需要去sable的兼容层，获得所在物理体的旋转信息然后叠加进发射时的矢量
+帮我检查dual cannon, projectile rack, torpedo tube和package slider在开火时如果处于载具上，发射物是否继承了sable载具上的速度
+把答案写入answer7.txt
+不改代码

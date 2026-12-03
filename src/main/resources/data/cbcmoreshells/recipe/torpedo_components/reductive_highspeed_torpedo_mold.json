@@ -13,10 +13,10 @@
   ],
   "results": [
     {
-      "item": "cbcmoreshells:reductive_highspeed_torpedo_component"
+      "id": "cbcmoreshells:reductive_highspeed_torpedo_component"
     },
     {
-      "item": "cbcmoreshells:reductive_highspeed_torpedo_mold"
+      "id": "cbcmoreshells:reductive_highspeed_torpedo_mold"
     }
   ]
 }

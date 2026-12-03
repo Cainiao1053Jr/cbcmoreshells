@@ -10,10 +10,10 @@
   ],
   "results": [
     {
-      "item": "cbcmoreshells:early_torpedo_component"
+      "id": "cbcmoreshells:early_torpedo_component"
     },
     {
-      "item": "cbcmoreshells:early_torpedo_mold"
+      "id": "cbcmoreshells:early_torpedo_mold"
     }
   ]
 }

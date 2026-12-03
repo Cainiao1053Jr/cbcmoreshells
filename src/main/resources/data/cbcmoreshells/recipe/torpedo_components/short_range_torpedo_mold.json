@@ -13,10 +13,10 @@
   ],
   "results": [
     {
-      "item": "cbcmoreshells:short_range_torpedo_component"
+      "id": "cbcmoreshells:short_range_torpedo_component"
     },
     {
-      "item": "cbcmoreshells:short_range_torpedo_mold"
+      "id": "cbcmoreshells:short_range_torpedo_mold"
     }
   ]
 }

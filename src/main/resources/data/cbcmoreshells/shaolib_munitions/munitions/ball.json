@@ -57,7 +57,7 @@
     "minimum_spread": 0.2,
     "reload_time_coefficient": 1.0,
     "cooldown_reduction_rate": 2.0,
-    "baseRecoil": 0.5,
+    "baseRecoil": 0.2,
     "baseLifetime": 60
   },
   "dual_impact": {

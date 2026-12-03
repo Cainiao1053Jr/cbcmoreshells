@@ -9,7 +9,7 @@
   "weld_stress_penalty": 0,
   "minimum_spread": 0.7,
   "spread_reduction_per_barrel": 2.5,
-  "added_lifetime": 80.0,
+  "added_lifetime": 110.0,
   "reload_time_modifier": 0.7,
   "durability_mass_modifier": 0.8,
   "barrel_gap": 0.0,

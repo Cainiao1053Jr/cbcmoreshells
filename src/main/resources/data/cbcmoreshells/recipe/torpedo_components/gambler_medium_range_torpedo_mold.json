@@ -13,10 +13,10 @@
   ],
   "results": [
     {
-      "item": "cbcmoreshells:gambler_medium_range_torpedo_component"
+      "id": "cbcmoreshells:gambler_medium_range_torpedo_component"
     },
     {
-      "item": "cbcmoreshells:gambler_medium_range_torpedo_mold"
+      "id": "cbcmoreshells:gambler_medium_range_torpedo_mold"
     }
   ]
 }

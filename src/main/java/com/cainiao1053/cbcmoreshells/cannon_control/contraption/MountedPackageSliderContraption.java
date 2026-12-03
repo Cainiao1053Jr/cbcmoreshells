@@ -59,8 +59,7 @@ import java.util.Map;
 
 public class MountedPackageSliderContraption extends AbstractMountedCannonContraption {
 
-	/** Entities in front of the breech leave at this fraction of the muzzle velocity. */
-	private static final double ENTITY_LAUNCH_FRACTION = 1;
+	private static final double ENTITY_LAUNCH_FRACTION = 0.5;
 	private static final float LAUNCH_SOUND_VOLUME = 1.25f;
 	private static final double LAUNCH_SOUND_RANGE = 10000;
 

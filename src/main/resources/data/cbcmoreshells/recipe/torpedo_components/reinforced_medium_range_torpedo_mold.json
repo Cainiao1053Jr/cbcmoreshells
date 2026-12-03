@@ -16,10 +16,10 @@
   ],
   "results": [
     {
-      "item": "cbcmoreshells:reinforced_medium_range_torpedo_component"
+      "id": "cbcmoreshells:reinforced_medium_range_torpedo_component"
     },
     {
-      "item": "cbcmoreshells:reinforced_medium_range_torpedo_mold"
+      "id": "cbcmoreshells:reinforced_medium_range_torpedo_mold"
     }
   ]
 }

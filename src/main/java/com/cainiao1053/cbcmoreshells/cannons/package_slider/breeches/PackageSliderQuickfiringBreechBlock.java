@@ -100,7 +100,7 @@ public class PackageSliderQuickfiringBreechBlock extends PackageSliderBaseBlock 
 
 		if (!PackageItem.isPackage(stack)) return false;
 		if (!level.isClientSide && cannon.tryLoadPackage(stack, entity)) {
-			level.playSound(null, player.blockPosition(), SoundEvents.IRON_TRAPDOOR_CLOSE, SoundSource.BLOCKS, 1.0f, 1.5f);
+			level.playSound(null, player.blockPosition(), SoundEvents.BARREL_CLOSE, SoundSource.BLOCKS, 1.0f, 1.2f);
 			if (!player.isCreative()) stack.shrink(1);
 		}
 		return true;

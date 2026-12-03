@@ -10,10 +10,10 @@
   ],
   "results": [
     {
-      "item": "cbcmoreshells:light_high_speed_torpedo_component"
+      "id": "cbcmoreshells:light_high_speed_torpedo_component"
     },
     {
-      "item": "cbcmoreshells:light_high_speed_torpedo_mold"
+      "id": "cbcmoreshells:light_high_speed_torpedo_mold"
     }
   ]
 }
