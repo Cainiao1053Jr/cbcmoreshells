@@ -1,0 +1,186 @@
+任务：给 dual cannon / projectile rack / package slider 增加"发射物继承 Sable 载具速度"的兼容
+（torpedo tube 之后单独做）。本文件只给方案，未改代码。
+
+======================================================================
+一、Sable 2.0.6 / Aeronautics 1.3.0 是否已经帮我们做了速度继承？—— 没有
+======================================================================
+
+1. Sable（反编译 gradle 缓存里的 sable-common-1.21.1-2.0.6.jar；gradle.properties 已是 2.0.6）
+   a) mixin/entity/entity_kicking/ServerLevelMixin：ServerLevel.addFreshEntity 的 HEAD
+      → 实体生成在 plot 空间里就调用 EntitySubLevelUtil.kickEntity。
+   b) EntitySubLevelUtil.kickEntity：
+        if (entity instanceof AbstractHurtingProjectile ahp && ahp.accelerationPower == 0.0)
+            Sable.HELPER.getVelocity(level, entity.position(), subLevelGainedVelo);
+        subLevelGainedVelo.mul(0.05);
+        entity.moveTo(pose.transformPosition(pos));
+        entity.setDeltaMovement(pose.transformNormal(deltaMovement).add(subLevelGainedVelo));
+      只有 AbstractHurtingProjectile 才加载具速度。CBC 的 AbstractCannonProjectile extends Projectile，
+      不满足，所以 rack / slider 的发射物只是位置变换、速度方向旋转，不加速度。
+   c) mixin/entity/projectile/ProjectileMixin：只包了 Projectile.shootFromRotation（生物/玩家射击），
+      我们直接调 shoot(x,y,z,v,spread)，不经过它。
+   d) Sable jar 里没有任何 createbigcannons / rbasamoyai 的引用，即没有针对 CBC 的 compat。
+   （注：缓存里只有 sable-common 和 sable_rapier，没有 sable-neoforge 2.0.6 的 jar；实体/弹射物相关 mixin
+    都在 common 里，neoforge 那层一般只是平台适配。）
+
+2. Aeronautics 1.3.0（libs/aeronautics-1.3.0.jar 是 jarjar 外壳，里面是 aeronautics / simulated / offroad 三个 jar）
+   - 三个 mixins.json 里与弹射物相关的只有 potato_cannon_projectiles.PotatoProjectileEntityMixin，
+     内容只是记录"来自挂载土豆炮"和改伤害倍率、发成就，不涉及速度。
+   - 挂载土豆炮 MountedPotatoCannonBlockEntity 自己 setDeltaMovement + addFreshEntity，
+     速度继承靠的是 Sable 的 kick（Create 的 PotatoProjectileEntity 属于 AbstractHurtingProjectile 那条路径）。
+   - 三个 jar 里都没有 createbigcannons / AbstractCannonProjectile / shaolib 的引用。
+
+结论：两者都没有给 CBC 系发射物做初速度继承，需要我们自己在兼容层实现。
+
+======================================================================
+二、Sable 速度 API 的关键细节（决定兼容函数怎么写）
+======================================================================
+ActiveSableCompanion（Sable.HELPER）：
+
+  Vector3d getVelocity(Level, SubLevelAccess subLevel, Vector3dc pos, Vector3d dest) {
+      Pose3dc pose = subLevel.logicalPose();
+      if (subLevel instanceof ServerSubLevel) {
+          linear  = handle.getLinearVelocity();
+          angular = handle.getAngularVelocity();
+          localPos = pose.transformPosition(pos).sub(pose.position());   // pos → 世界，再减去质心
+          return angular × localPos + linear;
+      } else {   // 客户端
+          return (pose.transformPosition(pos) - lastPose.transformPosition(pos)) * 20;
+      }
+  }
+  Vec3 getVelocity(Level, Vec3 pos)  → 先 getContaining(level, pos)，没有就返回 0
+
+要点：
+  - pos 必须是 plot 空间（sub-level 内部）坐标，函数内部自己 transformPosition 到世界。
+  - 返回值是世界坐标系下的速度，单位 方块/秒（Sable 自己 kick 时 ×0.05 转成 方块/tick）。
+  - 包含角速度项 ω × r，所以必须用"炮口/发射点"的坐标去取，转向中的船上侧舷开火才正确。
+
+======================================================================
+三、统一兼容函数设计
+======================================================================
+
+1) CBCMSCompatTransformers 新增 handler（保持现有风格，不直接依赖 Sable）：
+
+    public interface sublevelVelocityHandler {
+        /** pos 为 sub-level 内部（plot）坐标；返回该点处载具速度，单位 方块/tick。
+         *  localFrame=true 时返回 sub-level 局部坐标系下的向量，false 时为世界坐标系。 */
+        Vec3 getSublevelVelocity(Level level, Vec3 pos, boolean localFrame);
+    }
+    private static final List<sublevelVelocityHandler> SUBLEVEL_VELOCITY = new ReferenceArrayList<>();
+    public static void addSublevelVelocityHandler(sublevelVelocityHandler h) { SUBLEVEL_VELOCITY.add(h); }
+
+    public static Vec3 getSublevelVelocity(Level level, Vec3 pos, boolean localFrame) {
+        for (sublevelVelocityHandler h : SUBLEVEL_VELOCITY) return h.getSublevelVelocity(level, pos, localFrame);
+        return Vec3.ZERO;
+    }
+
+    /** 统一入口：返回 vel + 载具速度。不在载具上时原样返回。 */
+    public static Vec3 inheritSublevelVelocity(Level level, Vec3 pos, Vec3 vel, boolean localFrame) {
+        Vec3 ship = getSublevelVelocity(level, pos, localFrame);
+        return ship == Vec3.ZERO ? vel : vel.add(ship);   // 可选：乘配置系数，见第五节
+    }
+
+    /** 实体发射物便捷版：在 addFreshEntity 之前调用，projectile 此时仍在 plot 空间。 */
+    public static void inheritSublevelVelocity(Entity projectile) {
+        projectile.setDeltaMovement(inheritSublevelVelocity(projectile.level(), projectile.position(),
+                                    projectile.getDeltaMovement(), true));
+    }
+
+2) CBCMSSableCompat 实现并在 init() 里注册：
+
+    public static Vec3 getSublevelVelocity(Level level, Vec3 pos, boolean localFrame) {
+        SubLevel sublevel = Sable.HELPER.getContaining(level, pos);
+        if (sublevel == null || sublevel.isRemoved()) return Vec3.ZERO;
+        Vec3 v = Sable.HELPER.getVelocity(level, sublevel, pos).scale(0.05);   // 方块/秒 → 方块/tick
+        return localFrame ? sublevel.logicalPose().transformNormalInverse(v) : v;
+    }
+    // init(): CBCMSCompatTransformers.addSublevelVelocityHandler(CBCMSSableCompat::getSublevelVelocity);
+
+   注册仍走 CbcmoreshellsNeoForge 里的 CBCMSModsNeoForge.SABLE.executeIfInstalled(...)，
+   没装 Sable 时 handler 列表为空，统一入口返回原速度，零开销、零硬依赖。
+
+3) 为什么要区分 localFrame（坐标系问题，最容易出错的地方）
+   - rack / slider：发射物在 plot 空间里 shoot()，此时 deltaMovement 是"局部"方向；
+     addFreshEntity 时 Sable kick 会对整个 deltaMovement 做 pose.transformNormal 旋转。
+     所以在 addFreshEntity 之前加的载具速度必须是局部坐标系（transformNormalInverse），
+     kick 之后正好被转回世界坐标系。
+     不在 addFreshEntity 之后再加的原因：addFreshEntity 时 ChunkMap 会立刻给附近玩家发生成包，
+     之后再改速度，客户端第一帧拿到的是没继承的速度，会有一下"回拉"。
+   - dual cannon：spawnRound 里已经把位置、方向都转成了世界坐标，shaolib 直接吃世界坐标速度，
+     所以用 localFrame=false。
+
+======================================================================
+四、各武器的接入点
+======================================================================
+
+1) Projectile Rack —— MountedProjectileRackContraption
+   a) 主弹（约 486-494 行）：
+        projectile.setPos(spawnPos);
+        projectile.setChargePower(...);
+        projectile.shoot(vec.x, vec.y, vec.z, initVel, projectile.projectileSpread());
+     +  CBCMSCompatTransformers.inheritSublevelVelocity(projectile);   // shoot 之后、addFreshEntity 之前
+        projectile.xRotO = ...; projectile.yRotO = ...;
+        level.addFreshEntity(projectile);
+   b) multiShoot（559-567 行）双联火箭的第二发，同样在 p.shoot(...) 之后加一行
+      CBCMSCompatTransformers.inheritSublevelVelocity(p);
+   说明：xRot/yRot 是 shoot() 按发射方向设的，加载具速度后弹体朝向仍是炮管方向、速度方向略偏，
+   这对火箭是符合物理的（火箭朝向=推力方向）。如需朝向跟速度一致，可在加完后按新速度重算 xRot/yRot。
+   需要确认：火箭/巡飞弹类在 tick 中是否会按朝向重设速度——目前 racked_projectile 下只有
+   AbstractBouncingProjectile 调 setDeltaMovement（弹跳用），没有每 tick 覆盖速度，继承的速度会保留，只受阻力衰减。
+
+2) Package Slider —— MountedPackageSliderContraption.fireShot（约 224-240 行）
+        projectile.setPos(spawnPos);
+        projectile.shoot(dir.x, dir.y, dir.z, getMuzzleVelocity(), spread);
+     +  CBCMSCompatTransformers.inheritSublevelVelocity(projectile);
+        ...
+        level.addFreshEntity(projectile);
+   可选：launchEntitiesInBarrel（276-292 行）里被弹出的实体本身就在世界里，若也要继承，
+   用 getSublevelVelocity(level, localCentre, false) 得到世界速度加到 velocity 上
+   （注意这里用 localCentre 即 plot 坐标去取，不是已经变换过的 centre）。
+   建议这次先只改发射物，炮管内实体保持现状，避免把站在船上的玩家额外弹飞。
+
+3) Dual Cannon —— MountedDualCannonContraption.spawnRound（611-618 行）
+        Vec3 worldPos = transformVec3(level, localSpawnPos, entity.position());
+        Vec3 worldDirection = ...;
+        Vec3 velocity = applySpread(worldDirection, initialVelocity, spread, rng);
+     +  velocity = CBCMSCompatTransformers.inheritSublevelVelocity(level, localSpawnPos, velocity, false);
+        ShaolibProjectiles.spawn(level, type, worldPos, velocity, ...);
+   要点：
+   - 取速度必须用 localSpawnPos（plot 坐标），不能用 worldPos（getContaining(worldPos) 找不到 sub-level）。
+   - 弹体朝向 setOrientation(orientationFromDirection(worldDirection)) 建议保持炮管方向不变，
+     或改成 velocity.normalize()，二者差别很小，看想要的表现；炮弹（非火箭）改成速度方向更合理。
+   - 单位需在实现时确认：shaolib 的 velocity 应与 CBC 一样是 方块/tick（initial_vel 量级与 CBC 一致），
+     本地没有当前版本 shaolib（curse 9028490）的 jar，无法反编译确认；如果 shaolib 用的是 方块/秒，
+     则 dual cannon 这里不能 ×0.05，需要单独处理（可以给 handler 加个 scale 参数或在调用处 ×20）。
+   - 同上，没法确认 shaolib 内部是否已自带 sub-level 速度继承；从 spawn 签名（显式传世界坐标位置和速度）
+     看应该没有。实现后在移动的船上测一次即可确认是否被加了两次。
+
+4) Torpedo Tube —— 本次不动（按要求之后单独做）。
+   备注：鱼雷在水中 getDragForce() 为 0.07*(vel - torpedoSpeed)，会把速度拉回 torpedoSpeed，
+   且入水逻辑不同，所以确实需要单独设计。
+
+======================================================================
+五、可选项 / 注意事项
+======================================================================
+1. 配置系数：在 CBCMSConfigs.server() 加一个 sublevelVelocityInheritance（double，0~1，默认 1.0），
+   在 inheritSublevelVelocity 里乘上。方便调平衡或出问题时一键关掉。
+2. 只在服务端调用：三处 fireShot / spawnRound 本来就是 ServerLevel，Sable 走 ServerSubLevel 分支，
+   用的是物理引擎的线速度+角速度，比客户端用 pose 差分更准。
+3. 后坐力：dual cannon 有 controller.onRecoil，与速度继承无关，不需要改。
+4. 发射点不在载具上（陆地炮台）时 getContaining 返回 null → 返回 Vec3.ZERO，行为与现在完全一致。
+5. 顺带发现的已有问题（这次不改，供参考）：
+   CBCMSSableCompat.findTarget / trackTarget 调用 Sable.HELPER.getVelocity(level, sublevel, sublevelPos)，
+   传的 sublevelPos 是 logicalPose().position()（世界坐标）。按上面的 API，pos 应为 plot 坐标，
+   传世界坐标会让角速度项 ω×r 的 r 算错（线速度部分不受影响）。如果巡飞弹追转向中的船有偏差，可能与此有关；
+   正确做法是传 sublevel.logicalPose().transformPositionInverse(worldPos) 或直接用线速度。
+   另外 trackTarget 里 .multiply(0.00001, -0.00001, 0.00001) 基本把速度清零了，看起来是调试遗留。
+
+======================================================================
+六、改动清单汇总
+======================================================================
+  CBCMSCompatTransformers.java        + sublevelVelocityHandler 接口、注册、getSublevelVelocity、
+                                        两个 inheritSublevelVelocity 重载
+  compat/sable/CBCMSSableCompat.java  + getSublevelVelocity 实现；init() 里注册
+  MountedProjectileRackContraption    + 主弹、multiShoot 各一行（shoot 后、addFreshEntity 前）
+  MountedPackageSliderContraption     + fireShot 一行（shoot 后、addFreshEntity 前）
+  MountedDualCannonContraption        + spawnRound 一行（applySpread 后、ShaolibProjectiles.spawn 前）
+  （可选）CBCMSConfigs                + sublevelVelocityInheritance 系数
