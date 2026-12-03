@@ -1,6 +1,7 @@
 {
   "replace": false,
   "values": [
+    "cbcmoreshells:slate_steel_block",
     "cbcmoreshells:steel_torpedo_tube_barrel",
     "cbcmoreshells:steel_torpedo_tube_chamber",
     "cbcmoreshells:steel_torpedo_quickfiring_breech",

@@ -29,6 +29,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import rbasamoyai.createbigcannons.CreateBigCannons;
 import rbasamoyai.createbigcannons.block_armor_properties.BlockArmorPropertiesHandler;
+import rbasamoyai.createbigcannons.effects.particles.splashes.SplashSprayParticleData;
 import rbasamoyai.createbigcannons.block_armor_properties.BlockArmorPropertiesProvider;
 import rbasamoyai.createbigcannons.config.CBCCfgMunitions;
 import rbasamoyai.createbigcannons.config.CBCConfigs;
@@ -66,6 +67,19 @@ public abstract class AbstractCannonTorpedoProjectile extends AbstractCannonProj
 		if (this.level().isClientSide || this.level().hasChunk(cpos.x, cpos.z)) {
 			Vec3 oldPos = this.position();
 			super.tick();
+			if (!this.isInGround() && this.isInWater()) {
+				SplashSprayParticleData data = new SplashSprayParticleData(1.0f, 1.0f, 1.0f, 0.5f, 0.9f, 6);
+				for (int i = 0; i < 5; ++i) {
+					double t = i * 0.2f;
+					double x = Mth.lerp(t, this.xo, this.getX());
+					double y = Mth.lerp(t, this.yo, this.getY());
+					double z = Mth.lerp(t, this.zo, this.getZ());
+					double dx = this.level().random.nextDouble() * 0.004 - 0.002;
+					double dy = this.level().random.nextDouble() * 0.004 - 0.002;
+					double dz = this.level().random.nextDouble() * 0.004 - 0.002;
+					this.level().addAlwaysVisibleParticle(data, true, x, y, z, dx, dy, dz);
+				}
+			}
 		}
 	}
 

@@ -313,6 +313,9 @@ public class ModGroup {
 				CBCMSBlocks.SWITCH_FUNNEL.asStack(),
 				CBCMSItems.FIRE_EXTINGUISHER.asStack(),
 				CBCMSItems.BALLISTIC_JOURNAL.asStack(),
+				CBCMSItems.SLATE_STEEL_INGOT.asStack(),
+				CBCMSItems.RAW_SLATE_STEEL.asStack(),
+				CBCMSBlocks.SLATE_STEEL_BLOCK.asStack(),
 
 					CBCMSItems.TORPEDO_HEAD.asStack(),
 					CBCMSItems.REINFORCED_TORPEDO_HEAD.asStack()

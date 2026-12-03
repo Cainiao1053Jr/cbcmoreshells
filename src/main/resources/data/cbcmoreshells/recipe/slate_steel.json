@@ -1,0 +1,21 @@
+{
+  "type": "create:mixing",
+  "heat_requirement": "heated",
+  "ingredients": [
+    {
+      "item": "cbcmoreshells:raw_slate_steel"
+    },
+    {
+      "item": "cbcmoreshells:raw_slate_steel"
+    },
+    {
+      "tag": "minecraft:coals"
+    }
+  ],
+  "results": [
+    {
+      "count": 2,
+      "id": "cbcmoreshells:slate_steel_ingot"
+    }
+  ]
+}

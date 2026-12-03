@@ -1,6 +1,9 @@
 package com.cainiao1053.cbcmoreshells;
 
 import com.cainiao1053.cbcmoreshells.blocks.LootBarrelBlock;
+import com.cainiao1053.cbcmoreshells.blocks.slate_steel_block.SlateSteelBlock;
+import com.simibubi.create.content.decoration.encasing.EncasedCTBehaviour;
+import net.minecraft.world.item.BlockItem;
 import com.cainiao1053.cbcmoreshells.blocks.ammo_rack.AmmoRackBlock;
 import com.cainiao1053.cbcmoreshells.blocks.ammo_rack.AmmoRackBlockItem;
 import com.cainiao1053.cbcmoreshells.blocks.switch_funnel.SwitchBeltFunnelBlock;
@@ -4160,6 +4163,22 @@ public class CBCMSBlocks {
 			.addLayer(() -> RenderType::translucent)
 			.transform(axeOrPickaxe())
 			.item(CommandDeployerBlockItem::new)
+			.transform(customItemModel())
+			.register();
+
+	public static final BlockEntry<SlateSteelBlock> SLATE_STEEL_BLOCK = REGISTRATE
+			.block("slate_steel_block", SlateSteelBlock::new)
+			.initialProperties(SharedProperties::stone)
+			.properties(p -> p
+					.mapColor(MapColor.DEEPSLATE)
+					.requiresCorrectToolForDrops()
+					.strength(4f, 27f)
+					.noOcclusion()
+					.sound(SoundType.NETHERITE_BLOCK))
+			.transform(axeOrPickaxe())
+			.onRegister(CreateRegistrate.connectedTextures(() -> new EncasedCTBehaviour(CBCMSSpriteShifts.SLATE_STEEL_BLOCK)))
+			.onRegister(CreateRegistrate.casingConnectivity((block, cc) -> cc.makeCasing(block, CBCMSSpriteShifts.SLATE_STEEL_BLOCK)))
+			.item(BlockItem::new)
 			.transform(customItemModel())
 			.register();
 
