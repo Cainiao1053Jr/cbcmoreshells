@@ -1,4 +1,4 @@
-在处理projectile rack的时候，方法变成和torpedo一样，去掉横向的速度分量
-FuzedRackedProjectileBlock也改成调用新的函数
-Mixin.out的Projectile.class已经放入根目录，帮我确认一下改动内容
-先给方案，不改代码，写入answer11.txt
+经过检查，速度的叠加就发生在项目依赖里的某一处位置
+在项目依赖中的内容测试时就已经有速度叠加
+检查entityKick或者别的内容
+先给找问题，不改代码，写入answer12.txt
