@@ -1,0 +1,138 @@
+任务：给 torpedo tube 加载具速度继承，但只继承"发射管轴向"的分量，去掉横向（切向）分量，
+保证鱼雷发射后的飞行方向、入水航行方向都和发射管方向一致。本文件只给方案，未改代码。
+
+======================================================================
+一、现状与相关机制
+======================================================================
+1. 发射代码：cannon_control/contraption/MountedTorpedoTubeContraption.java 约 393-424 行
+     Vec3 spawnPos = entity.toGlobalVector(...);           // plot（载具内部）坐标
+     Vec3 vec = spawnPos.subtract(centerPos).normalize();  // 发射管轴向，plot 坐标系
+     float torpVel = projectile.getTorpedoSpeed();
+     projectile.setPos(spawnPos);
+     projectile.shoot(vec.x, vec.y, vec.z, torpVel, projectile.getTorpedoSpread());
+     projectile.xRotO = ...; projectile.yRotO = ...;
+     projectile.onShoot(this, level);
+     level.addFreshEntity(projectile);                     // Sable kick：位置转世界坐标，整个速度向量做一次旋转
+   和 rack / slider 一样：鱼雷在 plot 空间里 shoot，addFreshEntity 时被 Sable 转到世界坐标，
+   目前不继承任何载具速度。
+
+2. 鱼雷朝向跟随速度：AbstractCannonTorpedoProjectile.onTickRotate() 每 tick 用 deltaMovement 计算 yRot/xRot。
+   所以"速度方向 = 鱼雷方向"，只要保证速度方向不变，鱼雷朝向就不变。
+
+3. 阻力沿速度方向：CBC AbstractCannonProjectile.getForces() =
+       velocity.normalize().scale(-getDragForce()) + (0, gravity, 0)
+   鱼雷在水中 getDragForce() = 0.07 * (vel - torpedoSpeed)：
+   速度大于 torpedoSpeed 时减速，小于时加速，且都沿当前速度方向。
+   → 只要初速方向与发射管一致，入水后航向就一直保持（重力/浮力只影响竖直分量）。
+   → 继承进来的额外轴向速度入水后每 tick 衰减约 7%（半衰期约 10 tick），最终收敛到 torpedoSpeed；
+     继承主要影响离管后空中段和入水初期，以及避免高速航行的船追上自己刚发射的鱼雷。
+
+4. 为什么不能像炮弹那样直接加全速度：船的横向速度（比如侧舷发射时船的前进速度）会让速度方向偏离发射管，
+   鱼雷朝向跟着速度走，入水后航向也会一直偏，这正是要避免的。
+
+======================================================================
+二、数学：只保留轴向分量
+======================================================================
+   v_ship   ：发射点处载具速度（含角速度项 ω×r），方块/tick，plot（局部）坐标系
+   d        ：轴向单位向量（局部坐标系）
+   v_axial  = d * (v_ship · d)                 // 投影到轴向
+   v_tangent = v_ship - v_axial                // 直接丢弃
+   新初速   = v_launch + v_axial
+
+   因为 v_launch 本身就沿 d（见第三节第 2 点），加上 v_axial 后方向不变，只改变大小。
+
+   坐标系：d、v_launch 此时都是 plot 坐标系，所以 v_ship 也必须取局部坐标系
+   （getSublevelVelocity(..., localFrame = true)，即 transformNormalInverse），
+   三者一致；之后 Sable kick 把整个速度一起旋转到世界坐标。与 rack / slider 同样在 addFreshEntity 之前做。
+
+======================================================================
+三、实现方案
+======================================================================
+1) CBCMSCompatTransformers 新增一个统一函数（复用已有的 getSublevelVelocity，不需要改 Sable compat）：
+
+    /**
+     * 只继承载具速度在 axis 方向上的分量，横向分量丢弃。用于鱼雷：发射方向保持不变，只改变速度大小。
+     * 在 shoot 之后、addFreshEntity 之前调用（projectile 仍在 plot 空间，axis 为 plot 坐标系）。
+     * minSpeedFraction：叠加后沿 axis 的速度不低于原发射速度的这个比例，防止鱼雷倒飞或停住。
+     */
+    public static void inheritSublevelVelocityAlong(Entity projectile, Vec3 axis, double minSpeedFraction) {
+        Vec3 ship = getSublevelVelocity(projectile.level(), projectile.position(), true);
+        if (ship == Vec3.ZERO) return;                       // 不在载具上 / 没装 Sable
+        Vec3 motion = projectile.getDeltaMovement();
+        Vec3 dir = axis.lengthSqr() > 1.0e-8 ? axis.normalize() : motion.normalize();
+        if (dir.lengthSqr() < 1.0e-8) return;
+        double launchSpeed = motion.dot(dir);
+        double axial = ship.dot(dir);
+        double newSpeed = Math.max(launchSpeed + axial, launchSpeed * minSpeedFraction);
+        projectile.setDeltaMovement(motion.add(dir.scale(newSpeed - launchSpeed)));
+    }
+
+   放在 CBCMSCompatTransformers 而不是 CBCMSSableCompat：投影逻辑与具体物理 mod 无关，
+   载具速度仍通过已注册的 sublevelVelocityHandler 取，以后接别的载具 mod 不用重写。
+
+2) MountedTorpedoTubeContraption 的调用（第 418 行 shoot 之后、xRotO 之前加一行，并 import CBCMSCompatTransformers）：
+
+     projectile.shoot(vec.x, vec.y, vec.z, torpVel, projectile.getTorpedoSpread());
+   + CBCMSCompatTransformers.inheritSublevelVelocityAlong(projectile, projectile.getDeltaMovement(), 0.1);
+     projectile.xRotO = projectile.getXRot();
+     ...
+
+   轴向取哪个向量（需要你选一个，推荐 A）：
+   A. projectile.getDeltaMovement()（shoot 之后的实际发射方向，已含 torpedoSpread 散布）【推荐】
+      - 鱼雷方向与"没有继承时"完全一样，只改速度大小；散布表现不受船速影响。
+      - 与发射管轴线的差别仅是 torpedoSpread 的随机偏差。
+   B. vec（发射管几何轴线，不含散布）
+      - 严格按"发射管轴向"投影；但加进去的分量沿 vec，与带散布的发射速度合成后，
+        船速越快鱼雷方向越被拉回轴线（前进时散布变小，倒退时散布变大），表现会随船速变化。
+   两者只差一个参数，A/B 可以随时切换。
+
+3) 不需要重算 xRot/yRot：速度方向没变，shoot() 设置的朝向仍正确。
+
+======================================================================
+四、边界情况
+======================================================================
+1. 轴向分量为负（例如船前进时从尾部朝后发射，或船倒车时朝前发射）：
+   按物理会减小鱼雷的世界速度；若船速超过发射速度，鱼雷在世界坐标里会反向运动，
+   onTickRotate 会把鱼雷掉头，入水后 drag 沿反方向把它推到 torpedoSpeed —— 鱼雷会朝反方向跑。
+   所以加 minSpeedFraction 下限（建议 0.1）：沿轴速度至少保留发射速度的 10%，保证方向不翻转、
+   速度不为 0（速度为 0 时 velocity.normalize() 为零向量，水中的推进 drag 也会失效，鱼雷会停在原地）。
+   代价：这种情况下鱼雷相对船的离管速度小于正常值，尾管高速时可能离管偏慢；这是保证方向一致的取舍。
+
+2. 横向分量被丢弃的副作用：侧舷发射时，鱼雷在世界坐标里没有船的前进速度，
+   相对船体会以船速"向后漂"。发射管若靠近船尾、且船体在发射管后方延伸，鱼雷可能擦到自己的船体。
+   addUntouchableEntity(entity, 1) 只针对炮架实体，不针对 sub-level 方块。一般侧舷发射管直接朝外，
+   离管 1~2 tick 就出了船体范围，问题不大；实测若有碰撞再考虑加短时间的自船免碰撞。
+
+3. 船的竖直速度/俯仰：发射管不水平时（船在俯仰，或朝下的管），轴向投影会包含竖直分量，
+   这是正确的；完全水平的管则船的升沉速度全部被丢弃。
+
+4. 空投鱼雷（AirdroppedTorpedoProjectile / AirdroppedShrapnelTorpedoProjectile）也是从 torpedo tube 发射的
+   （同属 TorpedoProjectileBlock），会走同一条逻辑。需要你确认的设计点：
+   - 若飞机上的发射管朝下投放，飞机的前进速度是横向分量，会被全部丢弃 → 空投鱼雷垂直落下，
+     不符合真实空投（真实空投鱼雷带着飞机的速度向前飞）。
+   - 若发射管朝前，则前进速度是轴向分量，正常继承。
+   如需区分，建议在 AbstractCannonTorpedoProjectile 加一个可覆写的方法
+       public boolean inheritsFullSublevelVelocity() { return false; }
+   空投类覆写为 true，调用处：
+       if (projectile.inheritsFullSublevelVelocity()) CBCMSCompatTransformers.inheritSublevelVelocity(projectile);
+       else CBCMSCompatTransformers.inheritSublevelVelocityAlong(projectile, projectile.getDeltaMovement(), 0.1);
+   默认（不做区分）则所有鱼雷都按轴向继承。
+
+5. 不在载具上 / 没装 Sable：getSublevelVelocity 返回 Vec3.ZERO，函数直接返回，行为与现在完全一致。
+
+6. 单位：getSublevelVelocity 已经换算成 方块/tick，与 torpedoSpeed（如 0.64）同单位，无需再换算。
+   参考量级：船速 20 m/s ≈ 1.0 方块/tick，大于大多数鱼雷的 torpedoSpeed，轴向继承的影响会很明显
+   （入水后按第一节第 3 点逐渐衰减回 torpedoSpeed）。
+
+======================================================================
+五、改动清单
+======================================================================
+  CBCMSCompatTransformers.java          + inheritSublevelVelocityAlong(Entity, Vec3 axis, double minSpeedFraction)
+  MountedTorpedoTubeContraption.java    + import；shoot 后一行调用
+  （可选，取决于第四节第 4 点）
+  AbstractCannonTorpedoProjectile.java  + inheritsFullSublevelVelocity()，空投两类覆写为 true
+  CBCMSSableCompat.java                 不需要改动（复用上次加的 getSublevelVelocity）
+
+需要你决定的两点：
+  1) 投影轴用 A（实际发射方向，推荐）还是 B（发射管几何轴线）；
+  2) 空投鱼雷是否改为继承全速度。
