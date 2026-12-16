@@ -1,0 +1,213 @@
+任务：按新思路把 combat command 拆成三个接口：
+  ICannonCombatCommand（火炮战斗指令）、IHitAccumulation（命中累积）、ICombatCommandCooldown（战斗指令冷却），
+由火炮实现这三个接口以完成完整的战斗指令。显示部分不管。
+本文件只给方案，未改代码。
+
+======================================================================
+零、和上一版方案（answer-1）的区别
+======================================================================
+- 不做通用的"修正值表 / 接收者地址 / 同 sublevel 枚举"，只做三个职责清楚的接口。
+- 增幅固定为火炮类的 4 项：威力、射速、存续时间（射程）、精度。别的类型的战斗指令以后另开接口，本次不做。
+- 每种炮各自读这 4 个值，用自己的算法算出最终增益。
+- 显示部分（CommandDisplayer、CombatCommandInfoItem、ClientboundCannonCmdSyncPacket）本次不动，见第六节。
+
+======================================================================
+一、现有代码怎么分进三个接口
+======================================================================
+现在全部挤在 MountedDualCannonContraption 里，按职责拆开：
+
+  ICannonCombatCommand（触发 + 增幅）
+    字段  commandEffect、commandLeft、
+          commandDurabilityMassModifier / commandReloadTimeModifier / commandLifetimeModifier / commandSpreadModifier、
+          commandDurationModifier（装备给的持续时间倍率）
+    方法  activateCombatCommand()、setCommandModifiers(...)、deactivateCombatCommand()、
+          getCommandActivation()、getCommandLeft()
+    触发  CommandDeployerBlockEntity.activateCannons() 里"筛选 → 计数 → 激活 → 扣耐久"那一段
+
+  ICombatCommandCooldown（冷却）
+    字段  commandCooldown、commandCooldownModifier、reduceCooldownOnHit（决定冷却是否随时间走）
+    方法  getCommandCooldown()；装配时 249 行设满冷却；tick 306–317 行的倒计时；指令结束时重新设满冷却
+
+  IHitAccumulation（命中累积）
+    方法  createHitCallback(...)、isShipHit(...)、reduceCooldown(rate)，
+          以及旧路径 AbstractDualCannonProjectile.reduceCooldownOnHit(pos)
+
+======================================================================
+二、三个接口的草案（只是示意，名字可改）
+======================================================================
+Java 接口不能有字段，所以每个接口配一个小的"状态类"放数据，接口的 default 方法通过访问器操作它。
+这样新炮接入只要：加 1～2 个状态字段 + 写访问器 + NBT 里调用 save/load + 在开火代码里读增幅。
+
+----------------------------------------------------------------------
+1. 增幅数据  CannonCommandBoost（record，不可变）
+----------------------------------------------------------------------
+    record CannonCommandBoost(float power, float reloadTime, float lifetime, float spread) {
+        static final CannonCommandBoost NONE = new CannonCommandBoost(1, 1, 1, 1);
+    }
+  - power      威力：现在的 durability 修正（双联炮用作 durabilityMass 倍率）
+  - reloadTime 射速：沿用现在的语义，是"装填时间倍率"，< 1 表示射得更快（狂战士 0.33）。
+               不建议翻转成"射速倍率"，那样 9 个物品的数值都要换算，容易出错。
+  - lifetime   存续时间（射程）：弹丸寿命倍率
+  - spread     精度：散布倍率，< 1 表示更准（狙击 0.2）
+  物品侧：CombatCommandBaseItem 增加 CannonCommandBoost getCannonBoost()，用现有 4 个 getter 拼出来；
+  9 个子类不用改。getMaximumUseAtOnce() 留在物品上，它属于"触发行为"的参数。
+
+----------------------------------------------------------------------
+2. ICannonCombatCommand —— 火炮战斗指令：触发行为 + 触发效果
+----------------------------------------------------------------------
+    interface ICannonCombatCommand {
+        CannonCommandState cannonCommandState();        // 实现方提供
+        int getBaseCommandDuration();                   // 双联炮：material.combatCommandDuration × 装备倍率
+
+        default boolean isCannonCommandActive()          { ... }
+        default int getCannonCommandRemaining()          { ... }
+        default CannonCommandBoost getActiveBoost()      { 未激活时返回 NONE }
+        default boolean canActivateCannonCommand()       { 未激活；若也实现了冷却接口，还要冷却就绪 }
+        default void activateCannonCommand(CannonCommandBoost boost) { 记下 boost，remaining = 基础持续时间 }
+        default void deactivateCannonCommand()           { boost 清回 NONE }
+        default void onCannonCommandExpired()            { }   // 指令到时的钩子，见第三节
+
+        default void tickCannonCommand()                 { remaining--，到 0 时 deactivate + onCannonCommandExpired }
+    }
+  - CannonCommandState：active、remaining、boost 三个字段 + save/load(CompoundTag)。
+  - 触发行为：Deployer 里那段搬到一个静态工具 CannonCombatCommands.dispatch(level, targets, item, stack)：
+    统计已激活数 → 按 maxUseAtOnce 选出可激活的 → activateCannonCommand(item.getCannonBoost()) → 扣耐久，返回激活数量。
+    Deployer 只负责：读绑定坐标 → 解析成目标 → 调 dispatch → 放烟花、发消息。
+  - 解析目标：BlockPos → CannonMountBlockEntity → contraption instanceof ICannonCombatCommand。
+    以后如果有方块实体自己实现这个接口，同样在这里多加一个判断就能用。
+
+  "火炮再分别去调用这个数值并用算法算出各自最终增益"——每种炮只在自己的开火 / 装填代码里读 getActiveBoost()：
+    双联炮（逻辑和现在完全一样，只是数据来源换了）
+      fire() 531 行   durabilityMass = material × boost.power()    × 装备
+      fire() 541/555  spread         = …        × boost.spread()   × 装备 × additionalSpreadCoef
+      spawnRound 622  lifetime       = resolveLifetimeTicks(..., boost.lifetime(), 装备)
+      getReloadTimeModifier()        = material × boost.reloadTime() × 装备（DualCannonMountPoint 读它）
+    鱼雷管（以后接入时的落点，弹丸内部是否有对应的 setter 还没逐一核对）
+      装填  TorpedoCannonMountPoint 103 行 setLoadingCooldown(reloadTime) → reloadTime × boost.reloadTime()
+      精度  MountedTorpedoTubeContraption 发射处 projectile.getTorpedoSpread() × boost.spread()
+      射程  鱼雷寿命 / 航程；威力：鱼雷的伤害或爆炸威力——需要看鱼雷弹丸有没有可写入的倍率
+    火箭架
+      装填  ProjectileRackCannonMountPoint 101/113 行；精度  projectile.projectileSpread()
+    Package slider：不是战斗用的炮，建议不接。
+  每种炮的算法可以不同，比如鱼雷把 power 换算成爆炸半径而不是线性倍率。这正是"各自算最终增益"的意思。
+
+----------------------------------------------------------------------
+3. ICombatCommandCooldown —— 战斗指令冷却
+----------------------------------------------------------------------
+    interface ICombatCommandCooldown {
+        CommandCooldownState commandCooldownState();    // 实现方提供
+        int getMaxCommandCooldown();                    // 双联炮：material.combatCommandCooldown × commandCooldownModifier
+
+        default int  getCommandCooldown()               { 查询剩余冷却 }
+        default boolean isCommandReady()                { 冷却 == 0 }
+        default void setCommandCooldown(int ticks)      { 设置，限制在 [0, max] }
+        default void startCommandCooldown()             { 设成 max }
+        default void reduceCommandCooldown(int ticks)   { 改动冷却进度（命中累积就调它） }
+        default float getCommandCooldownProgress()      { 1 − 剩余/max，给以后需要的地方用 }
+        default void tickCommandCooldown()              { 按模式决定是否每 tick 减 1 }
+    }
+  - CommandCooldownState：cooldown + mode + save/load。
+  - mode 替代现在的 reduceCooldownOnHit：
+      TIME      只按时间走（现在实际的行为）
+      HIT_ONLY  只靠命中减（现在 reduceCooldownOnHit = true 时的行为，但目前没有任何地方能打开它）
+      BOTH      时间 + 命中都减
+
+----------------------------------------------------------------------
+4. IHitAccumulation —— 命中累积（实现在被执行方，也就是火炮上）
+----------------------------------------------------------------------
+    record CommandHitInfo(ServerLevel level, Vec3 hitPos, boolean hitSublevel, float accumulationRate) {}
+
+    interface IHitAccumulation {
+        boolean acceptsHitAccumulation();               // 炮已拆掉 / 实体已移除时返回 false
+        void accumulateHit(CommandHitInfo hit);         // 炮自己决定累积什么、累积多少
+    }
+  - 双联炮的实现：hitSublevel 为假直接返回 → 附近玩家播提示音（现在 createHitCallback 里那段）→
+      int ticks = (int)(material.reloadTimeModifier × 50 × hit.accumulationRate());   // 现有公式
+      reduceCommandCooldown(ticks);
+    由于 IHitAccumulation 只依赖冷却接口的公开方法，三个接口之间没有硬耦合。
+  - 职责划分：
+      弹丸侧负责"判断命中情况"和"同一发只算一次"（现在的 alreadyCounted / hitTarget），
+      填好 CommandHitInfo 交给发射它的炮；
+      炮侧负责"命中换算成多少累积、累积到哪里"。
+  - 弹丸怎么找到发射它的炮（两条通道，都只是把引用类型换成接口）：
+      a) Shaolib 弹：MountedDualCannonContraption.createHitCallback 改成
+         DualCannonHitCallback.forAccumulator(IHitAccumulation target, float rate)，
+         里面把 isShipHit 的结果和 rate 包成 CommandHitInfo，调 target.accumulateHit。
+         DualCannonBehavior 183 行的调用点不用改。
+      b) 实体弹：AbstractDualCannonProjectile 的 contraption 字段、
+         鱼雷基类 onShoot(MountedTorpedoTubeContraption, ...) 这类地方，
+         增加一个 IHitAccumulation hitAccumulator 字段，在 onShoot 时赋值，命中时调用。
+  - 已知局限（和现在一样，这一版先不解决）：
+    弹丸持有的是炮对象的引用，存档重载后飞行中的弹丸会丢失累积，炮拆掉后的命中也作废。
+    acceptsHitAccumulation() 至少能保证不会把累积打到一个已失效的炮上
+    （双联炮可以检查 this.entity 是否还活着）。
+  - 鱼雷现有的"命中缩短装填"（AbstractReductiveTorpedoProjectile.reduceReloadTime）
+    加的是炮闩装填，不是战斗指令冷却，不属于战斗指令，本次不动。
+    以后想统一的话，可以把它做成鱼雷管 accumulateHit 的另一种用途。
+
+======================================================================
+三、三个接口之间怎么配合
+======================================================================
+三个接口彼此不继承，炮同时实现三个。需要协作的地方只有两处：
+
+  1. 激活前检查冷却：canActivateCannonCommand() 的 default 实现里写
+       if (this instanceof ICombatCommandCooldown c && !c.isCommandReady()) return false;
+  2. 指令到时开始冷却：双联炮 override onCannonCommandExpired() → startCommandCooldown()。
+     这里刻意不写在 default 里，让"指令结束后冷却多久"由炮自己决定。
+
+  tick 顺序保持现在的样子（冷却中不走指令计时；冷却为 0 时才走）：
+       if (getCommandCooldown() > 0) tickCommandCooldown();
+       else tickCannonCommand();
+  可以做成一个静态辅助方法 CombatCommandTicker.tick(<T extends ICannonCombatCommand & ICombatCommandCooldown> cannon)，
+  每种炮在自己的 tick() 里调一行即可。
+
+  NBT：两个状态类的 save/load 继续用现在的键名
+  （CommandEffect、CommandLeft、CommandCooldown、commandCooldownModifier、commandDurationModifier、reduceCooldownOnHit），
+  旧存档读进来行为不变。reduceCooldownOnHit 读成 mode：true → HIT_ONLY，false → TIME。
+
+======================================================================
+四、好做 / 麻烦
+======================================================================
+好做：
+  - 三个接口 + 两个状态类 + CannonCommandBoost：纯新增文件，不影响现有代码。
+  - 双联炮实现三个接口：字段搬进状态类；
+    原来的 getCommandActivation / getCommandCooldown / getCommandLeft / activateCombatCommand 等公开方法
+    先保留为转发，这样 Deployer、InfoItem、Displayer、CBCMSClientHandlers 都不用同时改。
+  - Deployer 改用 dispatch 和接口。
+  - Shaolib 命中通道换成接口：只动 createHitCallback 一处。
+
+有点麻烦：
+  - 鱼雷管 / 火箭架接入：装填有现成落点（各自的 MountPoint）。
+    威力和射程要看弹丸有没有可写入的倍率，可能需要给弹丸加字段。每种炮都要单独进游戏测。
+  - 实体弹的命中入口分散在各个子类：AP / APBC / SAP 各自调 reduceCooldownOnHit，6 种减装填鱼雷各自调 reduceReloadTime。
+    要么逐个改，要么在基类里找一个统一的入口。
+  - 单元测试：现在没有 src/test，build.gradle 里也没有 JUnit。
+    要给状态类写测试，需要先在 build.gradle 加测试依赖，这会改构建配置。
+
+======================================================================
+五、需要你确认的问题
+======================================================================
+  Q1. 冷却模式：现在 reduceCooldownOnHit 永远是 false，命中累积实际上不生效。
+      拆开以后，双联炮默认用哪种模式？
+        TIME（保持现状，命中不加速冷却）/ BOTH（时间 + 命中，命中累积真正生效）/ HIT_ONLY（只靠命中）。
+      我倾向 BOTH，但这会改变现有的平衡。
+  Q2. 显示部分说"不要了"：是这次就删掉 CommandDisplayer 方块、CombatCommandInfoItem、ClientboundCannonCmdSyncPacket，
+      还是这次先不动，只是不再为它们做泛化？
+      删的话要一起删方块注册、物品注册、模型、语言条目、配方（如果有）、ponder 场景里的引用，
+      老存档里已放置的方块会消失。
+      我的建议是这次先不动，等接口稳定了再单独删。
+  Q3. 这一轮接入哪些炮：只做双联炮（把接口跑通），还是同时接鱼雷管 / 火箭架？
+
+======================================================================
+六、建议的实施顺序（每一步都能单独编译、进游戏验证）
+======================================================================
+  Step 1  新增 CannonCommandBoost、CannonCommandState、CommandCooldownState、CommandHitInfo 和三个接口，
+          不接任何调用方。
+  Step 2  MountedDualCannonContraption 实现三个接口：字段搬进状态类，NBT 键不变，旧公开方法保留为转发；
+          开火 / 装填处改读 getActiveBoost()。
+          进游戏验证：激活 → 持续 → 到时进入冷却 → 冷却结束，数值和现在一致。
+  Step 3  CombatCommandBaseItem 加 getCannonBoost()；新增 CannonCombatCommands.dispatch；Deployer 改用它。
+  Step 4  命中累积：createHitCallback 改为调 IHitAccumulation；
+          AbstractDualCannonProjectile 的旧路径也改成调接口；按 Q1 定默认模式。
+  Step 5  （看 Q3）鱼雷管 / 火箭架实现三个接口，一种炮一次。
+  Step 6  （看 Q2）清理显示部分。
