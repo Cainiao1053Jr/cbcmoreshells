@@ -1,0 +1,201 @@
+任务：查看 dual cannon 的 combat command（战斗指令）机制，给出泛化的初步报告和方案。
+泛化目标：(1) 不同炮之间通用；(2) 同一个 sublevel（经 compat 实现）里的方块实体也能调用这个机制。
+包括"触发时的执行调用"和"炮弹命中后给 combat command 充能"两部分。
+本文件只给报告和方案，未改代码。
+
+======================================================================
+一、现状：这个机制现在是怎么跑的
+======================================================================
+整个机制分 5 层，每一层都直接写死了 MountedDualCannonContraption。
+
+1. 物品层  munitions/dual_cannon/combat_command/
+   - CombatCommandBaseItem：4 个修正值 getter（durability / reload / spread / lifetime）+ getMaximumUseAtOnce()，
+     默认都是 1 / 10。9 个子类（Damage、Berserker、Sniper、Gambler、Range、Reload、Spread、Myopia、Assasin）
+     各自 override 这些 getter，并各自手写 tooltip。
+   - 绑定：对 CannonMountBlockEntity 右键（useOn），把它的 BlockPos 写进物品 CUSTOM_DATA 的 "Positions" 列表；
+     潜行右键清空。
+   - CombatCommandInfoItem：以玩家为中心 48 格 AABB 搜 OrientedContraptionEntity，按记录的材料过滤，
+     统计"就绪 / 激活中 / 冷却中"的炮数。
+
+2. 触发层  blocks/command_deployer/
+   - CommandDeployerBlock.neighborChanged：红石上升沿 → CommandDeployerBlockEntity.activateCannons()。
+   - activateCannons()：读物品里的 Positions → level.getBlockEntity(pos) → CannonMountBlockEntity
+     → getContraption() → instanceof MountedDualCannonContraption → 距离 256 格以内 →
+     已激活的计入 activatedCannonCount，冷却中的跳过 → 最多激活 maxUse − 已激活数 门炮 →
+     dualCannon.activateCombatCommand() + setCommandModifiers(...) → 每门炮扣物品 1 点耐久 →
+     放烟花 + 给 32 格内玩家发消息。
+
+3. 状态层  MountedDualCannonContraption（字段 98–113 行，tick 306–317 行，NBT 901–936 行）
+   - commandEffect / commandCooldown / commandLeft
+   - 4 个 command 修正值（物品给的，指令结束时 deactivateCombatCommand 重置为 1）
+   - 4 个 equipment 修正值 + commandCooldownModifier / commandDurationModifier
+     （装配时炮体里有 COMBAT_COMMAND_EQUIPMENT 标签的方块 → addCommandEquipmentModification）
+   - 基础冷却 / 持续时间来自 DualCannonMaterialProperties.combatCommandCooldown / combatCommandDuration
+   - 只有 activateCombatCommand 时发 ClientboundCannonCmdSyncPacket（按 entityId），结束和冷却变化都不发包。
+
+4. 生效点（修正值实际被读的地方）
+   - durabilityMass：fire() 531 行
+   - spread：fire() 541 / 555 行
+   - lifetime：spawnRound() 622 行（launchProfile.resolveLifetimeTicks）
+   - reload：getReloadTimeModifier() → DualCannonMountPoint 153 / 187 / 207 行
+
+5. 命中反馈（充能）
+   - 新路径（Shaolib）：spawnRound() 里 createHitCallback(rate) 生成一个捕获 this（炮）的 lambda，
+     塞进 DualCannonState.hitCallback（transient 字段）→ DualCannonBehavior.applyImpactOutcome 183 行调用 →
+     isShipHit（命中物理体，或旧的"坐标 > 1000 万"判断）→ 播提示音 → reduceCooldown(rate)。
+   - 旧路径（实体弹）：AbstractDualCannonProjectile.reduceCooldownOnHit(pos)，持有 contraption 引用，
+     由 AP / APBC / SAP 各子类自己调用。
+   - 类似但另写的一套：AbstractReductiveTorpedoProjectile.onShoot 记下 MountedTorpedoTubeContraption，
+     命中后缩短鱼雷管装填。这是"命中回馈给发射者"的第二个实例，泛化时可以一起收编。
+
+   ★ 重要发现：reduceCooldown() 只在 reduceCooldownOnHit == true 时才减冷却，
+     而 reduceCooldownOnHit 默认 false，全项目没有任何地方把它设成 true（只有 NBT 读写）。
+     tick 里 "!reduceCooldownOnHit → 冷却每 tick 减 1"。
+     也就是说：现在命中充能实际上是关掉的，冷却只按时间走，命中只会响提示音。
+     需要你确认这是有意的开关（预留给某个装备 / 配置），还是漏了。
+
+6. 显示层
+   - CommandDisplayerBlockEntity：searchForCannons 用颜色显示每门炮的状态，但 tickClient 里调用它的代码
+     已注释掉（原来依赖 VS 的 getShipOn），目前不工作。
+   - findCannons / findNearestCannon 在 BaseItem、InfoItem、Deployer、Displayer 里各复制了一份（共 4 份）。
+
+======================================================================
+二、泛化时会碰到的问题
+======================================================================
+A. 硬绑定：上面每一层都 instanceof MountedDualCannonContraption，
+   绑定入口只认 CannonMountBlockEntity，所以普通方块实体既不能被绑定，也不能当接收者。
+
+B. 参数写死成 4 个字段：鱼雷管、火箭架、package slider 的可调参数不同
+   （鱼雷速度、火箭散布、发射间隔……），现有 4 个 getter 表达不了。
+
+C. 命中回调直接引用炮对象：
+   - 字段是 transient：存档重载后，飞行中的弹丸丢失回调（Shaolib 弹丸会被持久化时）。
+   - 炮被拆解或重新装配后，回调还指向旧的 contraption 对象：充能打在一个已经不存在的对象上，等于丢失。
+   - 其它炮发射的是普通实体弹（AbstractBigCannonProjectile 系），不走 Shaolib，没有回调通道。
+
+D. sublevel 坐标系：
+   - 船上的 contraption 实体在 plot 坐标里（spawnRound 用 CBCCompatTransformers.transformVec3(entity.position())
+     转世界坐标，可以印证这一点）。
+   - Deployer 和炮在同一个 sublevel：两边都是 plot 坐标，现有的绑定 + 256 格判定其实能用。
+   - Deployer 在世界、炮在船上（或反过来）：distanceToSqr 是 plot 坐标（千万量级）和世界坐标在比，必然失败；
+     InfoItem 用 player.position() 做 AABB，也搜不到船上的炮。
+   - Sable API 足够实现"枚举同一 sublevel 内所有方块实体"：在本地 sable-common 2.0.6 jar 里核对过方法签名，
+     有 Sable.HELPER.getContaining(level, pos) → SubLevel.getPlot() → LevelPlot.getLoadedChunks()
+     （PlotChunkHolder → LevelChunk.getBlockEntities()），另有 getBoundingBox() 和 SubLevel.getUniqueId()。
+     还没有写代码实际跑过。
+
+E. 同步：只有激活时发一次包；被命中缩减的冷却、提前结束都不同步。
+   客户端靠自己的 tick 推算，泛化后多种接收者的同步要统一。
+
+======================================================================
+三、泛化方案（分层，名字仅供参考）
+======================================================================
+1. 接收端接口  ICombatCommandReceiver
+     boolean canReceive(CombatCommandSpec spec)
+     CombatCommandState commandState()          // 状态对象，见下
+     ResourceLocation commandGroup()            // InfoItem 的"材料过滤"泛化成分组键
+     int baseCooldown(); int baseDuration();    // 双联炮从 material 取，其它炮给默认值或自己的 material
+     ReceiverAddress address()                  // 可序列化的地址，见第 5 点
+   - MountedDualCannonContraption 先实现它；之后鱼雷管 / 火箭架 / 任意方块实体逐个接入。
+   - 方块实体接收者：BE 直接实现这个接口即可。
+
+2. 状态对象  CombatCommandState（从双联炮里抽出来，用组合而不是继承）
+   - active / cooldown / left、当前生效的修正值、cooldownScale / durationScale、hitChargeEnabled
+   - tick()、activate(spec)、deactivate()、onHitFeedback(rate)、save/load(CompoundTag)
+   - NBT 键沿用现在的 "CommandEffect" / "CommandCooldown" / "CommandLeft" ……，旧存档不受影响。
+   - 这一块纯逻辑，可以在 src/test 下写单元测试（tick / 冷却 / 命中缩减 / NBT 往返）。
+
+3. 参数泛化  CommandModifierKey + CombatCommandSpec
+   - CommandModifierKey：用 ResourceLocation 标识，先放现有 4 个（durability_mass、reload、spread、lifetime），
+     以后按炮种加（torpedo_speed……）。
+   - CombatCommandSpec = Map<Key, Float> + maxUseAtOnce（+ 可选 durationScale）。
+   - 接收者只读自己认识的 key，不认识的忽略 → 同一张指令物品可以同时作用于不同的炮。
+   - 物品：CombatCommandBaseItem 改成持有一个 spec，tooltip 遍历 map 自动生成；
+     9 个子类可以先保留，只把 getter 改成从 spec 读，之后再决定要不要像 dual_cannon_materials 那样做成数据驱动。
+   - 炮内取值统一成 commandState().modifier(KEY) × equipment 修正值。
+
+4. 寻址 / 发现  CombatCommandTargets
+   - resolve(level, pos)：把一个 BlockPos 解析成接收者。
+       BE 是 CannonMountBlockEntity → 它的 contraption 如果实现了接口，就是接收者；
+       BE 自己实现了接口 → BE 本身就是接收者。
+     （绑定、Deployer、InfoItem、Displayer 都改用它，顺手合并那 4 份 findCannons。）
+   - sameSublevel(level, pos)：在 CBCMSCompatTransformers 里加一个 handler（和现有 isOnSublevel 等同一种写法），
+     由 CBCMSSableCompat 实现：getContaining → plot 已加载区块 → 遍历方块实体 → resolve。
+     炮架本身就是 plot 里的方块实体，所以不用另外搜 contraption 实体。
+     没装 Sable 时退回按半径搜索。
+   - 距离判定：先转到世界坐标再比；同一 sublevel 时直接放行。
+
+5. 触发端  CombatCommandDispatcher
+     int dispatch(Level level, BlockPos source, CombatCommandSpec spec,
+                  Collection<ICombatCommandReceiver> targets, @Nullable ItemStack durabilityStack)
+   - 把 activateCannons() 里"计数 → 筛选 → 激活 → 扣耐久"这段搬进来；烟花和聊天消息留在 Deployer。
+   - "同一 sublevel 的方块实体调用"就是：任意 BE 调
+       dispatch(level, worldPosition, spec, CombatCommandTargets.sameSublevel(level, worldPosition), stack)。
+     Deployer 可以加一个模式：物品没绑定坐标时，自动作用于同一 sublevel。
+
+6. 命中反馈泛化  CommandFeedbackToken + CombatCommandFeedback.report(...)
+   - token 是纯数据（record），不持有对象引用：
+       接收者地址（维度 + 炮架或 BE 的 BlockPos；在船上时加 sublevel UUID 做校验）+ 充能率 + 是否已计数。
+   - 命中时调 report(level, token, hit)：按地址重新解析接收者 → receiver.commandState().onHitFeedback(rate)。
+     解析不到（炮拆了 / 船没了）就丢弃，不报错。
+   - 两条传递通道：
+       a) Shaolib 弹：DualCannonState 用 token 替换 lambda；token 是纯数据，可以去掉 transient、正常持久化。
+       b) 实体弹：在 CBCMS 自己的弹丸基类（AbstractCannonTorpedoProjectile、火箭架弹丸基类、AbstractDualCannonProjectile）
+          上加 ICommandFeedbackCarrier（存 token + NBT 读写），在各基类统一的命中入口调 report。
+          CBC 原版弹丸如果也要支持，就在现有 AbstractBigCannonProjectileMixin 里加 @Unique 字段，并 hook 命中方法。
+   - "是否命中船"的判断从 isShipHit 抽成工具方法，sublevel 判断走 CBCMSCompatTransformers。
+   - 鱼雷的"命中缩短装填"可以作为另一种 feedback 处理器挂进来（可选）。
+
+7. 显示 / 同步
+   - InfoItem、Displayer 改为面向接口；"材料"过滤改为 commandGroup()。
+   - 同步包里放 ReceiverAddress（contraption 用 entityId，BE 用 BlockPos，两种变体），
+     状态在激活、结束、冷却被命中缩减时都发包。
+
+======================================================================
+四、哪些好做，哪些麻烦
+======================================================================
+好做（行为不变，风险低）：
+  - 抽出 CombatCommandState + 4 个 ModifierKey，双联炮内部替换字段，NBT 键不变。
+  - ICombatCommandReceiver 由双联炮实现；Deployer / InfoItem / Displayer / 绑定逻辑改走接口和 CombatCommandTargets。
+  - Shaolib 路径的 lambda 换成 token（只有 spawnRound 和 DualCannonBehavior 两个地方）。
+  - 同一 sublevel 枚举方块实体：Sable API 现成，按现有 compat handler 的写法加就行。
+  - 物品 tooltip 自动化、合并重复的 findCannons。
+
+麻烦：
+  1. 其它炮的生效点要一个个接：每种炮的开火代码完全不同
+     （鱼雷 shoot(speed, spread)、火箭架 multiShoot、package slider 用材料的散布而且没有后坐力），
+     装填修正分别在 TorpedoCannonMountPoint / ProjectileRackCannonMountPoint / PackageSliderMountPoint 里，
+     每个 key × 每种炮都要手动接线，然后测试。
+  2. 实体弹的命中入口分散：双联炮旧弹由 AP / APBC / SAP 各子类自己调，鱼雷和火箭各有各的 onHit。
+     要找到（或造出）统一的钩子；如果要覆盖 CBC 原版弹，就得 mixin，和 CBC 版本绑定。
+  3. 跨坐标系：世界 ↔ 船的距离判断；船被删除、重建，或 sublevel 拆分 / 合并后，plot 里的 BlockPos 是否还有效，
+     需要实测。建议第一版只承诺"同一 sublevel 内"和"都在世界里"两种情况。
+  4. 非炮方块实体当接收者时，"开火"的含义各不相同，每个 key 对它意味着什么要逐个定义，没法通用。
+  5. 客户端同步：现在只按 entityId 同步；BE 接收者需要另一种地址，Displayer 的客户端显示也要跟着改。
+  6. 平衡和规则：maxUseAtOnce 现在按"所有已激活的双联炮"计数，混入其它炮种后，
+     按炮种分开计数还是全局计数？冷却是否按炮种分组？这需要你决定。
+  7. 旧存档：物品 CUSTOM_DATA 的 "Positions" 和 contraption NBT 键都要保持能读。
+
+======================================================================
+五、需要你确认的问题
+======================================================================
+  Q1. reduceCooldownOnHit 永远是 false（命中充能实际是关着的）：这是有意的吗？泛化之后默认开还是关、由什么打开？
+  Q2. "同一 sublevel 的方块实体调用这个机制"指哪一种：
+        (a) 方块实体当触发者（放在船上，自动作用于同船所有炮，不用绑定）；
+        (b) 方块实体当接收者（不是炮的方块也能吃到 buff）；
+        还是两者都要？上面的方案两种都留了位置，想知道先做哪个。
+  Q3. maxUseAtOnce 和冷却按炮种分组，还是全局共享？
+  Q4. 指令物品要不要做成数据驱动（json，像 dual_cannon_materials 那样），还是继续保留 Java 子类？
+
+======================================================================
+六、建议的开始顺序（每一步都能单独编译、进游戏验证）
+======================================================================
+  Step 1  抽出 CombatCommandState + CommandModifierKey（只放现有 4 个），双联炮改用它；
+          行为和 NBT 都不变；在 src/test 写 State 的单元测试。
+  Step 2  加 ICombatCommandReceiver，双联炮实现；加 CombatCommandTargets.resolve，
+          Deployer / InfoItem / Displayer / 物品绑定改走接口。
+  Step 3  命中反馈改用 token + report：先改 Shaolib 路径，旧的 AbstractDualCannonProjectile 也改走 report。
+          （按 Q1 的答复决定 hitChargeEnabled 的默认值。）
+  Step 4  Sable compat 加 sameSublevel 枚举；Deployer 增加"未绑定时作用于同一 sublevel"的模式。
+  Step 5  接入第二种炮，建议先接鱼雷管：它已经有 onShoot 和"命中回馈发射者"的先例，最能检验接口够不够用。
+  Step 6  物品数据驱动 / tooltip 自动化（看 Q4）。
