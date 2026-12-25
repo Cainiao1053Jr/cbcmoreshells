@@ -1,0 +1,13 @@
+{
+  "selector": "#sable:slate",
+
+  "properties": {
+    "sable:mass": 8
+  },
+
+  "overrides": {
+    "type=double": {
+      "sable:mass": 16
+    }
+  }
+}
