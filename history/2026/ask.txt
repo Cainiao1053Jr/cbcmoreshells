@@ -1,5 +1,2 @@
-旧版的cbcmoreshells位于C:\Minecraft\MODS\cbcmoreshells\
-里面有一个extended apbc shell没有移植到新版
-我需要把这个炮弹移植到新版，但是只需要移植成shaolib的版本，实体部分不管了
-新版中的弹道做成和extended sap shell一致
-先给方案，不改代码
+保留旧版注册名
+开始实施
