@@ -42,6 +42,11 @@ public final class DualCannonPenetrationModel {
 	/** Hard bound on the accumulation walk so a mis-set reduction rate cannot spin forever. */
 	private static final int MAX_TOUGHNESS_ACCUMULATION_STEPS = 16;
 
+	/** Water ricochet chance at grazing incidence, falling linearly to zero at the maximum angle. */
+	private static final double WATER_BOUNCE_MAX_CHANCE = 0.2;
+	/** Angle between trajectory and water surface, in degrees, from which shells always go in. */
+	private static final double WATER_BOUNCE_MAX_ANGLE = 15.0;
+
 	private DualCannonPenetrationModel() {}
 
 	public static <S extends DualCannonState> MunitionImpactOutcome resolve(ProjectileServerContext<S> context,
@@ -121,28 +126,35 @@ public final class DualCannonPenetrationModel {
 	}
 
 	/**
-	 * Rolls a ricochet off a water surface with the same rules as a solid block. Empty means the shell
-	 * goes in; water never stops or fuzes it.
+	 * Rolls a ricochet off a water surface. The chance depends on the angle alone and is the same for
+	 * every shell; a ricochet costs speed but no durability mass. Empty means the shell goes in; water
+	 * never stops or fuzes it.
 	 */
 	public static <S extends DualCannonState> Optional<MunitionImpactOutcome> tryWaterBounce(
 		ProjectileServerContext<S> context, ShaolibBlockHitResult surface, DualCannonMunitionProperties properties) {
+		MunitionPropertyComponents.ImpactProperties impact = properties.impact();
 		DualCannonState state = context.state();
-		state.initializeDurabilityMass(properties.ballistics().durabilityMass() * state.durabilityModifier());
-		double mass = state.durabilityMass();
 		Vec3 velocity = context.projectile().velocity();
 		double speed = velocity.length();
-		if (speed <= EPSILON || mass <= EPSILON) return Optional.empty();
+		if (!impact.canBounce() || state.ricochets() >= impact.maxRicochets() || speed <= EPSILON) {
+			return Optional.empty();
+		}
 
+		Vec3 normal = MunitionImpactUtil.safeNormal(surface.worldNormal());
+		double chance = waterBounceChance(-velocity.dot(normal) / speed);
+		if (context.level().random.nextDouble() >= chance) return Optional.empty();
+
+		state.initializeDurabilityMass(properties.ballistics().durabilityMass() * state.durabilityModifier());
 		BlockPos blockPos = surface.getBlockPos();
 		BlockState water = context.level().getBlockState(blockPos);
-		BlockArmorPropertiesProvider armor = BlockArmorPropertiesHandler.getProperties(water);
-		Vec3 normal = MunitionImpactUtil.safeNormal(surface.worldNormal());
-		double incidence = Math.max(0.0, -velocity.dot(normal) / speed);
-		double incidentVelocity = speed * incidence;
-		double toughness = Math.max(0.0, armor.toughness(context.level(), water, blockPos, true));
-		double durabilityPenalty = incidentVelocity <= EPSILON ? mass : toughness / incidentVelocity;
-		return tryBounce(context, properties, surface, water, armor, blockPos, velocity, normal, incidence, mass,
-			durabilityPenalty);
+		return bounce(context, properties, surface, water, BlockArmorPropertiesHandler.getProperties(water), blockPos,
+			velocity, normal, state.durabilityMass());
+	}
+
+	/** @param incidence sine of the angle between trajectory and surface */
+	static double waterBounceChance(double incidence) {
+		double angle = Math.toDegrees(Math.asin(Math.clamp(incidence, 0.0, 1.0)));
+		return WATER_BOUNCE_MAX_CHANCE * Math.max(0.0, 1.0 - angle / WATER_BOUNCE_MAX_ANGLE);
 	}
 
 	private static double accumulatedToughness(ProjectileServerContext<?> context, BlockState entryState,
@@ -244,14 +256,28 @@ public final class DualCannonPenetrationModel {
 		}
 		if (context.level().random.nextDouble() >= bounceChance) return Optional.empty();
 
+		Optional<MunitionImpactOutcome> outcome =
+			bounce(context, properties, hit, blockState, armor, blockPos, velocity, normal, mass);
+		if (outcome.isPresent()) {
+			state.setDurabilityMass(
+				Math.max(0.0, mass - durabilityPenalty * properties.dualImpact().bounceMassPenaltyScale()));
+		}
+		return outcome;
+	}
+
+	/** Reflects the shell once a ricochet has been rolled. Empty if it would come off too slow to fly on. */
+	private static <S extends DualCannonState> Optional<MunitionImpactOutcome> bounce(
+		ProjectileServerContext<S> context, DualCannonMunitionProperties properties, ShaolibBlockHitResult hit,
+		BlockState blockState, BlockArmorPropertiesProvider armor, BlockPos blockPos, Vec3 velocity, Vec3 normal,
+		double mass) {
+
+		MunitionPropertyComponents.ImpactProperties impact = properties.impact();
 		Vec3 reflected = velocity.subtract(normal.scale(ELASTICITY * velocity.dot(normal)))
 			.scale(impact.bounceVelocityRetained());
 		if (reflected.length() < impact.stopSpeed()) return Optional.empty();
 
 		CbcMunitionEffectPipeline.playBounce(context, properties.effects(), hit, blockState, armor, blockPos, velocity,
 			normal);
-		state.setDurabilityMass(
-			Math.max(0.0, mass - durabilityPenalty * properties.dualImpact().bounceMassPenaltyScale()));
 		Vec3 nextPosition = hit.worldLocation().add(reflected.normalize().scale(impact.bounceExitDistance()));
 		return Optional.of(MunitionImpactOutcome.bounce(hit, nextPosition, reflected, velocity, mass));
 	}
