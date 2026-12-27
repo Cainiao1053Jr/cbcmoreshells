@@ -22,6 +22,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Explosion;
+import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import rbasamoyai.createbigcannons.CreateBigCannons;
@@ -119,6 +120,31 @@ public final class DualCannonPenetrationModel {
 			toughness, durabilityPenalty);
 	}
 
+	/**
+	 * Rolls a ricochet off a water surface with the same rules as a solid block. Empty means the shell
+	 * goes in; water never stops or fuzes it.
+	 */
+	public static <S extends DualCannonState> Optional<MunitionImpactOutcome> tryWaterBounce(
+		ProjectileServerContext<S> context, ShaolibBlockHitResult surface, DualCannonMunitionProperties properties) {
+		DualCannonState state = context.state();
+		state.initializeDurabilityMass(properties.ballistics().durabilityMass() * state.durabilityModifier());
+		double mass = state.durabilityMass();
+		Vec3 velocity = context.projectile().velocity();
+		double speed = velocity.length();
+		if (speed <= EPSILON || mass <= EPSILON) return Optional.empty();
+
+		BlockPos blockPos = surface.getBlockPos();
+		BlockState water = context.level().getBlockState(blockPos);
+		BlockArmorPropertiesProvider armor = BlockArmorPropertiesHandler.getProperties(water);
+		Vec3 normal = MunitionImpactUtil.safeNormal(surface.worldNormal());
+		double incidence = Math.max(0.0, -velocity.dot(normal) / speed);
+		double incidentVelocity = speed * incidence;
+		double toughness = Math.max(0.0, armor.toughness(context.level(), water, blockPos, true));
+		double durabilityPenalty = incidentVelocity <= EPSILON ? mass : toughness / incidentVelocity;
+		return tryBounce(context, properties, surface, water, armor, blockPos, velocity, normal, incidence, mass,
+			durabilityPenalty);
+	}
+
 	private static double accumulatedToughness(ProjectileServerContext<?> context, BlockState entryState,
 											   BlockPos entryPos, Direction inward) {
 		ServerLevel level = context.level();
@@ -137,6 +163,8 @@ public final class DualCannonPenetrationModel {
 			cursor = cursor.relative(inward);
 			if (!level.isLoaded(cursor)) break;
 			blockState = level.getBlockState(cursor);
+			// Water behind the plate is a gap too, despite its high blast resistance.
+			if (blockState.getBlock() instanceof LiquidBlock) break;
 		}
 		return accumulated;
 	}

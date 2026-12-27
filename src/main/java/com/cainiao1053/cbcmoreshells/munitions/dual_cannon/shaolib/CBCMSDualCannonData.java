@@ -13,6 +13,10 @@ public final class CBCMSDualCannonData {
 	public static final ProjectileDataAccessor<String> DYNAMIC_PROPERTIES = BUILDER.define("cbcms_dynamic_properties",
 		ProjectileDataSerializers.STRING, "", ProjectileSyncPolicy.SPAWN_ONLY);
 
+	/** True while the shell flies through loaded water. Travels with motion so both sides apply the same drag. */
+	public static final ProjectileDataAccessor<Boolean> IN_WATER = BUILDER.define("cbcms_in_water",
+		ProjectileDataSerializers.BOOLEAN, false, ProjectileSyncPolicy.MOVEMENT);
+
 	public static final ProjectileDataSchema SCHEMA = BUILDER.build();
 
 	private CBCMSDualCannonData() {}

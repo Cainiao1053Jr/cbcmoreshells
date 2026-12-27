@@ -3,31 +3,40 @@ package com.cainiao1053.cbcmoreshells.munitions.dual_cannon.shaolib;
 import com.cainiao1053.cbcmoreshells.network.CBCMSNetworkImpl;
 import com.cainiao1053.cbcmoreshells.network.ClientboundCBCMSSplashPacket;
 import com.cainiao1053.cbcmoreshells.network.ClientboundCBCMSTrailPacket;
-import com.verr1.shaolib.api.cache.CacheQueryOptions;
-import com.verr1.shaolib.api.cache.QuerySourcePolicy;
-import com.verr1.shaolib.api.cache.ShaolibCache;
-import com.verr1.shaolib.api.cache.StaleCachePolicy;
 import com.verr1.shaolib.api.projectile.ProjectileInstance;
 import com.verr1.shaolib.api.projectile.ProjectileServerContext;
 import com.verr1.shaolib.api.projectile.chunkload.ProjectileChunkLoadPolicy;
 import com.verr1.shaolib.api.projectile.entity.ProjectileEntityHitOptions;
-import com.verr1.shaolib.cache.core.BlockSummary;
+import com.verr1.shaolib.api.raycast.RaycastHitSource;
+import com.verr1.shaolib.api.raycast.RaycastOptions;
+import com.verr1.shaolib.api.raycast.RaycastUncertaintyPolicy;
+import com.verr1.shaolib.api.raycast.ShaolibBlockHitResult;
+import com.verr1.shaolib.api.raycast.ShaolibHitResultType;
 import com.verr1.shaolib.munitions.config.properties.MunitionPropertyComponents;
 import com.verr1.shaolib.munitions.config.properties.MunitionPropertyResolver;
 import com.verr1.shaolib.munitions.fuze.FuzeResult;
 import com.verr1.shaolib.munitions.fuze.MunitionFuzes;
 import com.verr1.shaolib.munitions.projectile.effects.CbcMunitionEffectPipeline;
+import com.verr1.shaolib.munitions.projectile.impact.CacheImpactResolutionPolicy;
 import com.verr1.shaolib.munitions.projectile.impact.CbcLikeEntityImpact;
 import com.verr1.shaolib.munitions.projectile.impact.MunitionImpactKinematics;
 import com.verr1.shaolib.munitions.projectile.impact.MunitionImpactOutcome;
+import com.verr1.shaolib.munitions.projectile.impact.MunitionImpactPipeline;
 import com.verr1.shaolib.munitions.projectile.impact.MunitionImpactSweep;
 import com.verr1.shaolib.munitions.projectile.shell.AbstractFuzedShellBehavior;
 import com.verr1.shaolib.munitions.projectile.shell.FuzedShellData;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
 
 public class DualCannonBehavior<P extends DualCannonMunitionProperties>
 	extends AbstractFuzedShellBehavior<DualCannonState, P> {
@@ -35,11 +44,22 @@ public class DualCannonBehavior<P extends DualCannonMunitionProperties>
 	private static final int TRAIL_IDLE = 200;
 	private static final int TRAIL_INITIAL_DELAY = 20;
 	private static final double TRAIL_ENDPOINT_PULLBACK = 0.75;
-	// Fluid check reads shaolib's chunk snapshot cache only, so it never touches or loads live chunks.
-	private static final CacheQueryOptions TRAIL_FLUID_QUERY = CacheQueryOptions.builder()
-		.sourcePolicy(QuerySourcePolicy.CACHE_ONLY)
-		.stalePolicy(StaleCachePolicy.ALLOW_STALE)
-		.build();
+	/** Splash strength follows the length of the segment it is sent with, in ticks of travel. */
+	private static final double SPLASH_SEGMENT_TICKS = 1.5;
+
+	// Impact sweeps see solids only. Water in a cached snapshot would otherwise count as a hit and ask
+	// for its chunk to be loaded.
+	private static final RaycastOptions SOLID_BROAD_PHASE =
+		RaycastOptions.builder(MunitionImpactPipeline.DEFAULT_BROAD_PHASE).includeFluids(false).build();
+	private static final RaycastOptions SOLID_NARROW_PHASE =
+		RaycastOptions.builder(MunitionImpactPipeline.DEFAULT_NARROW_PHASE).includeFluids(false).build();
+	// Live blocks only, with unloaded chunks read as air. Bodies are included so that a hull in front of
+	// the water wins.
+	private static final RaycastOptions WATER_SURFACE_RAY =
+		RaycastOptions.builder(MunitionImpactPipeline.DEFAULT_NARROW_PHASE)
+			.includeFluids(true)
+			.uncertaintyPolicy(RaycastUncertaintyPolicy.TREAT_AS_AIR)
+			.build();
 
 	private final Kind kind;
 
@@ -99,19 +119,97 @@ public class DualCannonBehavior<P extends DualCannonMunitionProperties>
 		projectile.setPosition(start);
 		projectile.setVelocity(sweepVelocity);
 
-		MunitionImpactSweep.Result sweep = MunitionImpactSweep.sweep(context, start, end, sweepVelocity, properties,
-			loadPolicy(projectile), this.entityHitOptions(context),
-			(sweepContext, clipStart, clipEnd) ->
-				this.applyFuzeResult(sweepContext, MunitionFuzes.onClip(sweepContext, clipStart, clipEnd), clipStart),
-			this::applyImpactOutcome,
-			this::applyEntityImpact,
-				(prjContext, hit, result) -> DualCannonPenetrationModel.resolve(prjContext, hit, result, this.kind)
-		);
-
-		if (!sweep.stopped() && state.travelled() >= properties.runtime().maxDistance()) {
+		boolean stopped = this.sweepThroughWater(context, start, end, properties);
+		if (!stopped && state.travelled() >= properties.runtime().maxDistance()) {
 			context.runtime().discard("max_distance");
 		}
 	}
+
+	/**
+	 * Sweeps this tick's segment, splitting it at the water surface on the tick the shell goes in.
+	 * Water only exists where chunks are loaded; everywhere else the shell flies as through air.
+	 *
+	 * @return true if the shell was stopped, deflected or removed along the way
+	 */
+	private boolean sweepThroughWater(ProjectileServerContext<DualCannonState> context, Vec3 start, Vec3 end,
+									  P properties) {
+		ProjectileInstance projectile = context.projectile();
+		ProjectileEntityHitOptions entityHitOptions = this.entityHitOptions(context);
+		boolean endInWater = isLoadedWater(context.level(), end);
+		Vec3 segmentStart = start;
+
+		if (endInWater && !projectile.get(CBCMSDualCannonData.IN_WATER)) {
+			Optional<ShaolibBlockHitResult> surface = findWaterSurface(context, start, end);
+			if (surface.isPresent()) {
+				ShaolibBlockHitResult hit = surface.orElseThrow();
+				List<UUID> hitEntities = new ArrayList<>();
+				if (this.sweepSolids(context, start, hit.worldLocation(), properties, entityHitOptions, hitEntities)) {
+					return true;
+				}
+				Optional<MunitionImpactOutcome> bounce =
+					DualCannonPenetrationModel.tryWaterBounce(context, hit, properties);
+				if (bounce.isPresent()) {
+					this.applyImpactOutcome(context, bounce.orElseThrow());
+					return true;
+				}
+				this.splash(context, hit.worldLocation());
+				segmentStart = hit.worldLocation();
+				// Entities straddling the surface must not be hit once per half of the segment.
+				entityHitOptions = ProjectileEntityHitOptions.builder(entityHitOptions).ignoreEntities(hitEntities).build();
+			}
+			setInWater(context, true);
+		}
+
+		if (this.sweepSolids(context, segmentStart, end, properties, entityHitOptions, null)) return true;
+		setInWater(context, endInWater);
+		return false;
+	}
+
+	/** Runs shaolib's impact sweep with fluids ignored. Returns true if it ended the shell's tick early. */
+	private boolean sweepSolids(ProjectileServerContext<DualCannonState> context, Vec3 start, Vec3 end, P properties,
+								ProjectileEntityHitOptions entityHitOptions, @Nullable List<UUID> hitEntities) {
+		ProjectileInstance projectile = context.projectile();
+		return MunitionImpactSweep.sweep(context, start, end, projectile.velocity(), properties,
+			loadPolicy(projectile), entityHitOptions,
+			(sweepContext, clipStart, clipEnd) ->
+				this.applyFuzeResult(sweepContext, MunitionFuzes.onClip(sweepContext, clipStart, clipEnd), clipStart),
+			this::applyImpactOutcome,
+			(sweepContext, hit, velocity) -> {
+				if (hitEntities != null) hitEntities.add(hit.entityId());
+				return this.applyEntityImpact(sweepContext, hit, velocity);
+			},
+			SOLID_BROAD_PHASE, SOLID_NARROW_PHASE, CacheImpactResolutionPolicy.CACHE_HIT_ONLY,
+			(sweepContext, hit, hitProperties) ->
+				DualCannonPenetrationModel.resolve(sweepContext, hit, hitProperties, this.kind)
+		).stopped();
+	}
+
+	/** Never loads a chunk, unlike {@link ServerLevel#getFluidState}; unloaded counts as not water. */
+	private static boolean isLoadedWater(ServerLevel level, Vec3 position) {
+		BlockPos pos = BlockPos.containing(position);
+		LevelChunk chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+		return chunk != null && chunk.getFluidState(pos).is(FluidTags.WATER);
+	}
+
+	/** Empty if something solid is in the way, or if the shell starts out submerged. */
+	private static Optional<ShaolibBlockHitResult> findWaterSurface(ProjectileServerContext<DualCannonState> context,
+																	Vec3 start, Vec3 end) {
+		ShaolibBlockHitResult hit = context.world().raycast(start, end, WATER_SURFACE_RAY);
+		return hit.shaolibType() == ShaolibHitResultType.HIT && hit.hitSource() == RaycastHitSource.FLUID
+			&& !hit.isBodyHit() && !hit.isInside() ? Optional.of(hit) : Optional.empty();
+	}
+
+	private static void setInWater(ProjectileServerContext<DualCannonState> context, boolean inWater) {
+		if (!context.projectile().set(CBCMSDualCannonData.IN_WATER, inWater)) return;
+		if (inWater) context.state().setTrailStage(DualCannonState.TRAIL_STAGE_DONE);
+		context.runtime().requestMotionSync();
+	}
+
+	private void splash(ProjectileServerContext<DualCannonState> context, Vec3 surface) {
+		Vec3 from = surface.subtract(context.projectile().velocity().scale(SPLASH_SEGMENT_TICKS));
+		this.broadcastTrail(context.level(), surface, from, true);
+	}
+
 	protected boolean expireOnLifetime(ProjectileServerContext<DualCannonState> context) {
 		ProjectileInstance projectile = context.projectile();
 		if (FuzedShellData.isTerminalState(projectile.get(FuzedShellData.STATE))) return false;
@@ -137,9 +235,8 @@ public class DualCannonBehavior<P extends DualCannonMunitionProperties>
 		Vec3 position = projectile.position();
 		boolean grounded =
 			projectile.isEmbedded() || !FuzedShellData.isFlyingState(projectile.get(FuzedShellData.STATE));
-		boolean inWater = isCachedLiquid(level, projectile.blockPosition());
 
-		if (!grounded && !inWater) {
+		if (!grounded) {
 			this.broadcastTrail(level, position, anchor, false);
 			state.setTrailAnchor(position);
 			state.setTrailCooldown(TRAIL_INTERVAL);
@@ -152,16 +249,9 @@ public class DualCannonBehavior<P extends DualCannonMunitionProperties>
 			Mth.lerp(TRAIL_ENDPOINT_PULLBACK, position.x, anchor.x),
 			Mth.lerp(TRAIL_ENDPOINT_PULLBACK, position.y, anchor.y),
 			Mth.lerp(TRAIL_ENDPOINT_PULLBACK, position.z, anchor.z));
-		this.broadcastTrail(level, endpoint, anchor, inWater);
+		this.broadcastTrail(level, endpoint, anchor, false);
 		state.setTrailStage(DualCannonState.TRAIL_STAGE_DONE);
 		state.setTrailCooldown(TRAIL_IDLE);
-	}
-
-	private static boolean isCachedLiquid(ServerLevel level, BlockPos pos) {
-		return ShaolibCache.view(level)
-			.flatMap(view -> view.block(pos, TRAIL_FLUID_QUERY).summary())
-			.map(summary -> summary == BlockSummary.LIQUID)
-			.orElse(false);
 	}
 
 	private void broadcastTrail(ServerLevel level, Vec3 to, Vec3 from, boolean splash) {

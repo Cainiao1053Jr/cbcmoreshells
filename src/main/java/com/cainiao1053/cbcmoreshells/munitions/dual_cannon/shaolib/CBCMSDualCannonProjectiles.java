@@ -6,7 +6,6 @@ import com.verr1.shaolib.api.projectile.ProjectileType;
 import com.verr1.shaolib.api.projectile.ShaolibProjectiles;
 import com.verr1.shaolib.munitions.config.properties.MunitionPropertyResolver;
 import com.verr1.shaolib.munitions.config.properties.MunitionPropertyType;
-import com.verr1.shaolib.munitions.projectile.motion.MunitionMotionModels;
 
 public final class CBCMSDualCannonProjectiles {
 	private static final int MAX_LIFETIME_TICKS = 600;
@@ -67,7 +66,7 @@ public final class CBCMSDualCannonProjectiles {
 			ProjectileType.<DualCannonState>builder(Cbcmoreshells.resource(path),
 					(projectile, level) -> new DualCannonState())
 				.schema(CBCMSDualCannonData.SCHEMA)
-				.motionModel(MunitionMotionModels.configured(resolver))
+				.motionModel(DualCannonMotionModel.configured(resolver))
 				.orientationSync(ProjectileOrientationSync.NONE)
 				.behavior(new DualCannonBehavior<>(resolver, kind))
 				.serializer(new DualCannonSerializer<DualCannonState>())
