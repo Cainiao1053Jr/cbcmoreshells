@@ -1,0 +1,154 @@
+任务：查看双联炮 shaolib 弹种架构；当前炮弹命中流体时跳弹概率怎么改；进入流体 / 碰撞后有没有客户端同步问题。
+只读分析，未改代码，也没有进游戏实测。
+
+依据：本仓库代码 + 本地 C:\Minecraft\MODS\shaolib 源码（0.1.2，提交 25d0554）。
+build.gradle 实际依赖的 CurseForge 文件 9028490 / 8728437 在本机 gradle 缓存里没找到，版本无法核对。
+我用本地的 shaolib 0.1.3 jar 核对了两处：射线默认"包含流体"、客户端校正常量，与源码一致；其余按源码推断。
+
+======================================================================
+结论
+======================================================================
+1. 没有流体专用逻辑。水被当成一个韧性 100 的普通方块，跳弹公式和打装甲完全相同。
+2. 炮弹目前不会真正进入水里：碰到水面只有"跳弹"或"停在水面（引爆 / 停留）"两种结果。
+3. 只改水面跳弹，应在 DualCannonPenetrationModel.resolve() 里加液体分支。
+   直接改 JSON 的 deflection / minDeflection 也有效，但会连装甲跳弹一起改。
+4. 跳弹、穿透、停住都会强制同步，不会长期不同步。但有几个客户端表现问题，
+   最明确的是：实心弹停住后模型会突然转向南方（+Z）。
+
+======================================================================
+一、弹种架构（munitions/dual_cannon/shaolib/）
+======================================================================
+注册
+  CBCMSDualCannonPropertyTypes     每个弹种的属性类型 + 代码兜底值
+  CBCMSDualCannonProjectiles       12 个 ProjectileType（同步间隔 10 tick，最长 600 tick）
+  CBCMSDualCannonMunitionRegistry  方块 -> 弹种 / 属性 / Kind / 是否带引信 / 渲染方块
+数据
+  data/cbcmoreshells/shaolib_munitions/munitions/*.json   当前生效的数值，由服务端同步给客户端
+  DualCannonProjectileProperties = 弹道 + 运行 + 命中 + 特效 + 伤害 + dual_cannon + dual_impact
+  CBCMSDualCannonShotOverrides   单发覆盖（炮管 / 指令对质量的倍率），随生成包发给客户端
+  DualCannonState                服务端状态：质量、跳弹次数、寿命、拖尾、命中回调
+行为（服务端）
+  MountedDualCannonContraption.spawnRound() -> ShaolibProjectiles.spawn()
+  DualCannonBehavior.tickServer()   寿命 -> 拖尾 -> 引信 -> 运动积分 -> 扫掠碰撞
+  DualCannonPenetrationModel        判定 穿透 / 跳弹 / 停止
+  DualCannonBehavior.applyImpactOutcome()   按 Kind 处理结果
+表现（客户端）
+  client/DualCannonProjectileClientBehavior   只做运动积分和渲染，不做碰撞
+
+Kind 的差别
+  AP_SHOT                    无装药，停住后停留 80 tick
+  HE / ANTIAIR_HE / INCENDIARY  靠引信爆炸；防空弹按爬升高度加威力，燃烧弹附带点火
+  APHE / APBC                穿透后触发引信
+  SAP / HSAP                 穿透即爆；HSAP 用"叠加韧性"判定，不看入射角
+
+新增一个弹种要改：PropertyTypes、Projectiles、MunitionRegistry、JSON，以及方块 / 物品注册。
+旧的实体类弹丸（AbstractDualCannonProjectile 及其子类）还在，但双联炮发射已不走它们，改它们不影响现在的炮弹。
+
+======================================================================
+二、水面跳弹
+======================================================================
+现在的流程
+  1. shaolib 默认射线 includeFluids(true)，所以水面算命中（只含水，不含岩浆）。
+  2. 水没有 CBC 装甲配置，韧性取方块爆炸抗性 = 100；HSAP 在深水里叠加到 250。
+  3. 先判穿透（DualCannonPenetrationModel 101-109 行）：
+       动量 > 150 必穿；50~150 之间按 动量/100 - 0.5 的概率穿；否则不穿。
+  4. "穿透"水时会调 destroyBlock，但水被破坏后仍是水，返回 false，于是走 stopOnBlock。
+     所以对水来说"穿透成功"= 停在水面，而且跳过了跳弹判定。
+  5. 没穿透才进 tryBounce（197 行起）：
+       incidence = sin(弹道与水面夹角)
+       incidence > deflection        不跳
+       incidence < minDeflection     100% 跳
+       其余                          max(base_bounce_chance, 1 - incidence/deflection)
+     另外受 max_ricochets 限制：多数弹种为 1，第二次碰水必停；ball 为 10。
+
+当前实际概率（%，按 JSON 算出，初速、质量倍率 1.0、第一次触水）
+  与水面夹角                     5    10    15    20    25    30    40
+  normal_ap_shot               100   100   100    30    13     4     0
+  extended_ap_shot             100   100   100   100    15     5     0
+  normal_ap_shell              100   100   100   100   100   100     8
+  normal_apbc_shell            100   100   100   100    15     5     0
+  normal_sap_shell             100   100    24     0     0     0     0
+  extended_sap_shell           100   100   100     0     0     0     0
+  normal_sap_super_heavy_shell 100   100    48    32    15     5     0
+  HE / 防空 / 燃烧                0     0     0     0     0     0     0
+  ball                         100   100   100   100   100   100   100
+  质量倍率越高越不容易跳：倍率 2.0 时 normal_ap_shot 在 15 度由 100 降到 67，
+  normal_ap_shell 在 20 度由 100 降到 82。原因是第 4 点，动量大反而被判"穿透"而停住。
+
+怎么改
+  方案 A：改 JSON（不用写代码）
+    ballistics.deflection            能跳的最大角度（sin 值，0.5 = 30 度）
+    dual_impact.minDeflection        必跳的角度（0.259 = 15 度；这个键是驼峰写法）
+    impact.base_bounce_chance        可跳范围内的最低概率
+    impact.max_ricochets             最多跳几次
+    impact.bounce_velocity_retained  跳后保留的速度
+    缺点：对装甲同样生效。
+
+  方案 B：加 data/minecraft/block_armor/water.json，调水的韧性（不用写代码）
+    调高（如 1000）：不再误判"穿透"，概率只由上面的角度公式决定。
+    调低：更容易"穿透"，也就是更容易停住，跳弹变少，方向和直觉相反。
+    缺点：只能消除动量的影响，不能单独设角度；其他读取 CBC 装甲值的弹药也会受影响。
+
+  方案 C（推荐）：加流体专用参数
+    - DualCannonImpactProperties 增加 fluid_deflection、fluid_min_deflection、fluid_base_bounce_chance。
+      构造器、DEFAULT、fromJson、write、read 要一起改，write / read 顺序必须一致。
+      JSON 缺省时沿用普通值，旧数据包不受影响。
+    - resolve() 拿到 liveState 之后（68 行附近），如果方块是 LiquidBlock，
+      跳过穿透判定，直接用流体参数调 tryBounce，失败再 stopOnBlock。
+    - 不要只用 hit.hitSource() == FLUID 判断：命中 Sable 子世界时来源会被改写成 BODY。
+    - 信息界面的跳弹角读的是普通 minDeflection，要显示水面值需另加一项。
+
+  如果还想让炮弹"没跳起来就入水继续飞"，那是另一项更大的改动：
+    入水后要改用不含流体的射线（MunitionImpactSweep.sweep 有可传入射线参数的重载），
+    还要加入水状态和水中阻力，并让客户端用同样的阻力。
+    不能只返回 UNCERTAIN 放行：每次只前进 0.05 格又会再次命中水，100 次迭代后本 tick 就中止了。
+    同一原因，现在炮口在水下时，炮弹第一 tick 就会停住或引爆。
+
+======================================================================
+三、客户端同步
+======================================================================
+正常的部分
+  - 跳弹、穿透、停止、嵌入都会 requestMotionSync()，当 tick 发送位置和速度，客户端直接对齐。
+  - 状态（STATE）用可靠增量包发送；重力、阻力、单发覆盖两端一致。
+  - 平时每 10 tick 校正一次，误差超过 4 格直接对齐，否则拉回 35%。
+
+有问题的部分（按建议处理顺序）
+  P1 实心弹停住后朝向错误【代码上可确定】
+     停住时速度置 0，而弹种设了 ProjectileOrientationSync.NONE，客户端只能由速度推朝向，
+     零速度的兜底方向是 +Z。所以 AP_SHOT / ball 停住后的 80 tick 都朝南。
+     嵌入状态的炮弹用的是嵌入朝向，不受影响。
+     修法：客户端行为里记住最后一次非零速度，停住后用它算朝向。只改本模组即可。
+
+  P2 碰撞瞬间冲过头再拉回【代码上可确定，明显程度需实测】
+     客户端不做碰撞，会继续沿原弹道飞到收到同步包为止。
+     固定延迟基本会抵消，误差约 1 tick 加网络抖动；但初速是 6~15 格/tick，1 tick 就很显眼。
+     表现：炮弹短暂穿入水面或舰体再弹回，客户端烟迹也会伸进去。
+     修法：客户端 tick 里做一次只读射线，碰到水或方块就先停在命中点，等服务端结果。
+           跳不跳是服务端随机决定的，客户端不要自己预测。
+
+  P3 爆炸时模型消失的位置不准【代码上可确定】
+     引爆后同 tick 就移除，只发移除包，不发最终位置，
+     所以模型可能在离爆点约 1 tick 路程处消失；爆炸本身位置正确。
+
+  P4 本模组的水花包（ClientboundCBCMSSplashPacket）不可靠【代码上可确定】
+     水花写在 tickTrail 里，前 20 tick 不检查，之后每 6 tick 才检查一次：
+       - 触水即爆的炮弹当 tick 就被移除，不会发这个水花；
+       - 跳弹只有约 1/6 的机会赶上检查，赶上后拖尾还会被标记为结束，跳起后不再有服务端拖尾；
+       - 停在水面的实心弹会延迟出现，最多约 6 tick，近距离射击要等到第 20 tick。
+     命中时另有 CBC 自带的命中特效包，准时发送，水面有无水花取决于它的配置，需实测。
+     修法：把水花移到 applyImpactOutcome，命中水就立即发，并与 CBC 特效二选一，避免重复。
+
+  P5 实心弹打中移动的舰体后悬在空中【两端一致，不算同步问题】
+     AP_SHOT 走 hitAndLinger 而不是嵌入，停在世界坐标，船开走后它还在原地，最多 80 tick。
+     修法：改为先 tryEmbed，失败再 hitAndLinger。这样 P1 也会一并解决大部分。
+
+  其他：生成包只在发射时发给当时在该维度的玩家，之后才进入的玩家看不到已在飞的炮弹。
+        这是 shaolib 的行为，影响较小。
+
+======================================================================
+四、建议顺序与待确认
+======================================================================
+  顺序：方案 C -> P4 水花 -> P5 + P1 -> P2（P3 可在 P2 之后看是否还需要处理）
+
+  Q1. 没跳起来的炮弹：保持停在 / 炸在水面，还是要能入水继续飞？后者改动明显更大。
+  Q2. 水面跳弹是所有弹种共用一套参数，还是每个弹种单独配置？我倾向每弹种可配，缺省沿用普通值。
