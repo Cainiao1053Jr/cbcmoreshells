@@ -1,0 +1,101 @@
+任务：把旧版的增程 APBC 炮弹移植到新版，只做 shaolib 版本，弹道和 extended_sap_shell 一致。
+状态：只给方案，未改代码。
+
+======================================================================
+先确认：是哪个炮弹
+======================================================================
+  旧版没有叫 extended_apbc 的东西（当前代码和 git 历史都查过）。
+  对得上的是 light_apbc_shell，中文名"轻型增程风帽穿甲榴弹"，
+  也是旧版双联炮里唯一没移植的 APBC。下面都按它写。
+  注册名建议保留 light_apbc_shell：新版里的模型、贴图、中文都已经用这个名字。
+
+======================================================================
+行为
+======================================================================
+  旧版 light_apbc 和 normal_apbc 的实体代码逻辑相同，区别只在数值。
+  所以直接用现有的 Kind.APBC，不需要写新的行为代码：
+    穿透后才触发引信；爆炸威力系数 = 耐久系数 * 0.45 + 0.4（与旧版相同）；
+    飞行时的外观用 normal_apbc_shell_block（与旧版相同）。
+
+======================================================================
+数值（新建 shaolib_munitions/munitions/light_apbc_shell.json）
+======================================================================
+【弹道】全部照抄 extended_sap_shell
+                          旧 light   ext_sap = 新 light
+  gravity                 -0.04      -0.03
+  drag                    0.008      0.0047
+  quadratic_drag          false      false
+  initial_velocity        10         12
+  baseLifetime            30         10
+  max_distance            -          1350
+  projectile_spread       8          8
+  minimum_spread          0.05       0.4
+
+【威力】保留 APBC 的特点，这几项是我建议的值
+                          旧 light   新 normal_apbc   新 light
+  durability_mass         6.0        5.25             5.0     旧 normal_apbc 6.25 -> 5.25，同样减 1
+  explosion power         3.25       3.5              3.25    沿用旧值
+  deflection              0.57       0.5              0.57    沿用旧值，55 度起可能跳弹
+  minDeflection           -          0.383            0.46    63 度起必跳，和 normal_apbc 一样留约 7.5 度
+  maximum_momentum        200        200              80      见下
+  penetration_bonus_scale -          0.1              0.1     同 normal_apbc
+
+  maximum_momentum 取 80 的理由：
+    旧版 light 是 200，ext_ap_shot 是 220；新版 ext_ap_shot 是 90，按比例约 82。
+    垂直命中、无加成时的动量：
+      速度        12    10    8     6
+      新 light    80    80    64    42
+      normal_apbc -     94    67    44     （初速 10）
+      ext_sap     50    50    46    29
+    近距离不如 normal_apbc；但它掉速慢，飞 437 格时速度还有 10，
+    normal_apbc 飞 323 格时只剩 6.6，所以远距离更强。
+
+【装填和后坐力】照抄 extended_sap_shell
+  reload_time_coefficient 1.25（旧 light 为 1.0），baseRecoil 1.25。
+  其余字段照抄 normal_apbc_shell.json。
+
+======================================================================
+改动文件
+======================================================================
+新增
+  munitions/dual_cannon/light_apbc_shell/LightAPBCShellBlock.java       仿 ExtendedSAPShellBlock
+  munitions/dual_cannon/light_apbc_shell/LightAPBCShellBlockItem.java   仿 ExtendedSAPShellBlockItem
+  data/cbcmoreshells/shaolib_munitions/munitions/light_apbc_shell.json  上面的数值
+
+修改
+  DualCannonProjectileProperties      加 lightApbcShellFallback()
+  CBCMSDualCannonPropertyTypes        加 LIGHT_APBC_SHELL
+  CBCMSDualCannonProjectiles          加 LIGHT_APBC_SHELL，Kind.APBC
+  CBCMSDualCannonMunitionRegistry     加一条 put，渲染方块 normal_apbc_shell_block
+  CBCMSBlocks                         注册方块和物品
+  CBCMSBlockEntities                  加进 FUZED_BLOCK 的 validBlocks，漏了装引信的方块实体会出错
+  ModGroup                            加进创造栏
+  lang/en_us.json                     补英文名和说明（新版缺；旧文本的 *%s* 改成 _%s_）
+  loot_table/blocks/light_apbc_shell.json
+        现有文件还是 1.20 的 copy_nbt 写法，1.21.1 没有这个函数，挖掉会不掉落。
+        改成和 extended_sap_shell 一样的 copy_components。
+
+不用动
+  blockstate、方块/物品模型、贴图、中文：新版已有，前三样和旧版逐字节相同。
+  客户端渲染、射表：遍历注册表，自动包含新炮弹。
+  实体类、CBCMSEntityTypes、munition_properties、precise_motion 标签：实体部分，不做。
+  合成配方：旧版没有，新版 extended_sap 也没有，只能从创造栏拿。
+
+======================================================================
+顺带发现（不在本次范围，默认不改）
+======================================================================
+  1. 说明写着"无法使用延时引信"，旧版实体确实会拦定时引信；
+     新版 shaolib 路径里没看到这个限制，normal_apbc 和 normal_ap_shell 也一样。
+     新炮弹会和它们表现一致。
+  2. 还有 11 个战利品表也是 copy_nbt 旧写法（shelless_*、部分鱼雷和火箭），可能同样不掉落。
+
+======================================================================
+需要你确认
+======================================================================
+  1. 是不是 light_apbc_shell，注册名是否保留。
+  2. 最低散布：按"弹道一致"取 0.4；旧版是 0.05，准得多。
+  3. maximum_momentum 80、装填系数 1.25 是否合适。
+  没有意见就按上面的值实施。
+
+  验证：编译；进游戏看放置 / 挖掉 / 装引信 / 说明文字，
+        和 ext_sap 同仰角对射比较落点，打装甲看穿透后爆炸和大角度跳弹。
