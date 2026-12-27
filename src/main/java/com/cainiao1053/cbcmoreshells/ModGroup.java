@@ -254,6 +254,7 @@ public class ModGroup {
 				CBCMSBlocks.NORMAL_APBC_SHELL.asStack(),
 				CBCMSBlocks.EXTENDED_ANTIAIR_HE_SHELL.asStack(),
 				CBCMSBlocks.EXTENDED_SAP_SHELL.asStack(),
+				CBCMSBlocks.LIGHT_APBC_SHELL.asStack(),
 				CBCMSBlocks.NORMAL_SAP_SUPER_HEAVY_SHELL.asStack(),
 				CBCMSBlocks.BALL.asStack(),
 

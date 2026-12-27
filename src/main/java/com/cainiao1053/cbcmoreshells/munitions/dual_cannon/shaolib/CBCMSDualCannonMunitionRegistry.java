@@ -111,6 +111,9 @@ public final class CBCMSDualCannonMunitionRegistry {
 		put(entries, CBCMSBlocks.NORMAL_APBC_SHELL.get(), CBCMSDualCannonProjectiles.NORMAL_APBC_SHELL,
 			CBCMSDualCannonPropertyTypes.NORMAL_APBC_SHELL, DualCannonBehavior.Kind.APBC, 30, true, false,
 			"normal_apbc_shell_block");
+		put(entries, CBCMSBlocks.LIGHT_APBC_SHELL.get(), CBCMSDualCannonProjectiles.LIGHT_APBC_SHELL,
+			CBCMSDualCannonPropertyTypes.LIGHT_APBC_SHELL, DualCannonBehavior.Kind.APBC, 30, true, false,
+			"normal_apbc_shell_block");
 		put(entries, CBCMSBlocks.NORMAL_SAP_SHELL.get(), CBCMSDualCannonProjectiles.NORMAL_SAP_SHELL,
 			CBCMSDualCannonPropertyTypes.NORMAL_SAP_SHELL, DualCannonBehavior.Kind.SAP, 30, true, false,
 			"normal_sap_shell_block");

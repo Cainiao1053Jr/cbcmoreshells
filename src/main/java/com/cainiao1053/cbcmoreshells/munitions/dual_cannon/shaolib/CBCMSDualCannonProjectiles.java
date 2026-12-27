@@ -34,6 +34,9 @@ public final class CBCMSDualCannonProjectiles {
 	public static final ProjectileType<DualCannonState> NORMAL_APBC_SHELL =
 		register("normal_apbc_shell", CBCMSDualCannonPropertyTypes.NORMAL_APBC_SHELL, DualCannonBehavior.Kind.APBC);
 
+	public static final ProjectileType<DualCannonState> LIGHT_APBC_SHELL =
+		register("light_apbc_shell", CBCMSDualCannonPropertyTypes.LIGHT_APBC_SHELL, DualCannonBehavior.Kind.APBC);
+
 	public static final ProjectileType<DualCannonState> NORMAL_SAP_SHELL =
 		register("normal_sap_shell", CBCMSDualCannonPropertyTypes.NORMAL_SAP_SHELL, DualCannonBehavior.Kind.SAP);
 

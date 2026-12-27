@@ -69,6 +69,10 @@ public record DualCannonProjectileProperties(
 		return base("extended_sap_shell", 3.8, 0.75, 4.8F, 38.0F);
 	}
 
+	public static DualCannonProjectileProperties lightApbcShellFallback() {
+		return withReach(normalApbcShellFallback(), 1.5);
+	}
+
 	public static DualCannonProjectileProperties extendedApShotFallback() {
 		return withReach(normalApShotFallback(), 1.5);
 	}

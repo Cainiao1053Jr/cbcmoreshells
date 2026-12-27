@@ -1,0 +1,37 @@
+任务：实施 answer-9，移植 light_apbc_shell（轻型增程风帽穿甲榴弹），保留旧版注册名，只做 shaolib 版本。
+状态：代码已写完。没能做完整的 gradle 构建，未进游戏实测。
+
+新增
+  munitions/dual_cannon/light_apbc_shell/LightAPBCShellBlock.java
+  munitions/dual_cannon/light_apbc_shell/LightAPBCShellBlockItem.java
+  shaolib_munitions/munitions/light_apbc_shell.json
+
+修改
+  CBCMSBlocks、CBCMSBlockEntities（可装引信）、ModGroup（创造栏，排在 extended_sap 后面）
+  CBCMSDualCannonPropertyTypes、CBCMSDualCannonProjectiles、CBCMSDualCannonMunitionRegistry
+  DualCannonProjectileProperties（JSON 缺失时的后备值：normal_apbc 的后备值，射程 1.5 倍）
+  en_us.json（补名称和说明）
+  loot_table/blocks/light_apbc_shell.json（1.20 的 copy_nbt 改为 copy_components）
+
+数值
+  弹道、散布、装填 1.25、后坐力 1.25：和 extended_sap_shell 相同。
+  弹头质量 5.0，爆炸 3.25，deflection 0.57，minDeflection 0.46，最大动量 80，
+  penetration_bonus_scale 0.1。
+  最低散布 0.4、最大动量 80、装填 1.25 这三项 answer-9 里问过，没有收到意见，按方案的值做。
+  要调只改 light_apbc_shell.json。
+
+检查
+  - JSON 逐项对比：和 extended_sap_shell 只差上面 6 个威力参数，弹道完全相同，字段齐全。
+  - 中英文说明都是 10 个占位符，和代码传入的参数个数一致。
+  - gradlew 跑不起来：本机没有 Gradle 8.8，下载连接被拒。
+    改用 javac 21 加本地依赖缓存，编译改动前后两份代码：
+    错误都是 230 个，内容完全相同，没有一个涉及新炮弹。
+    这些错误主要来自本机缺少或版本不符的依赖，所以不等于完整构建通过。
+
+需要进游戏确认
+  放置、挖掉（带引信）、装引信、说明文字；
+  和 extended_sap 同仰角射击看落点；打装甲看穿透后爆炸和大角度跳弹。
+
+未改（answer-9 里提过）
+  新版 shaolib 路径不拦定时引信，和说明文字不符，现有 APBC / AP 弹也一样。
+  另有 11 个战利品表还是 copy_nbt 旧写法。

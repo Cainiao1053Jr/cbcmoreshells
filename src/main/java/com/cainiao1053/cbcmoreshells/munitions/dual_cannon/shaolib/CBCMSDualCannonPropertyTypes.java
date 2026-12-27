@@ -26,6 +26,10 @@ public final class CBCMSDualCannonPropertyTypes {
 		DualCannonProjectileProperties.createType(id("normal_apbc_shell"),
 			DualCannonProjectileProperties::normalApbcShellFallback);
 
+	public static final MunitionPropertyType<DualCannonProjectileProperties> LIGHT_APBC_SHELL =
+		DualCannonProjectileProperties.createType(id("light_apbc_shell"),
+			DualCannonProjectileProperties::lightApbcShellFallback);
+
 	public static final MunitionPropertyType<DualCannonProjectileProperties> NORMAL_SAP_SHELL =
 		DualCannonProjectileProperties.createType(id("normal_sap_shell"),
 			DualCannonProjectileProperties::normalSapShellFallback);

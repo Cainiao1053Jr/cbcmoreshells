@@ -301,6 +301,7 @@ public class CBCMSBlockEntities {
 					CBCMSBlocks.BALL,
 					CBCMSBlocks.NORMAL_SAP_SUPER_HEAVY_SHELL,
 					CBCMSBlocks.EXTENDED_SAP_SHELL,
+					CBCMSBlocks.LIGHT_APBC_SHELL,
 
 					CBCMSBlocks.SAP_SHELL,
 					CBCMSBlocks.ANTIAIR_HE_SHELL,

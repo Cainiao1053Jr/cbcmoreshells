@@ -107,6 +107,8 @@ import com.cainiao1053.cbcmoreshells.munitions.dual_cannon.extended_ap_shot.Exte
 import com.cainiao1053.cbcmoreshells.munitions.dual_cannon.extended_ap_shot.ExtendedAPShotBlockItem;
 import com.cainiao1053.cbcmoreshells.munitions.dual_cannon.extended_sap_shell.ExtendedSAPShellBlock;
 import com.cainiao1053.cbcmoreshells.munitions.dual_cannon.extended_sap_shell.ExtendedSAPShellBlockItem;
+import com.cainiao1053.cbcmoreshells.munitions.dual_cannon.light_apbc_shell.LightAPBCShellBlock;
+import com.cainiao1053.cbcmoreshells.munitions.dual_cannon.light_apbc_shell.LightAPBCShellBlockItem;
 import com.cainiao1053.cbcmoreshells.munitions.dual_cannon.normal_antiair_he_shell.NormalAntiairHEShellBlock;
 import com.cainiao1053.cbcmoreshells.munitions.dual_cannon.normal_antiair_he_shell.NormalAntiairHEShellBlockItem;
 import com.cainiao1053.cbcmoreshells.munitions.dual_cannon.normal_ap_shell.NormalAPShellBlock;
@@ -1111,6 +1113,19 @@ public class CBCMSBlocks {
 			.loot(CBCBuilderTransformers.shellLoot())
 			.lang("Normal APBC Shell")
 			.item(NormalAPBCShellBlockItem::new)
+			.tag(CBCTags.CBCItemTags.BIG_CANNON_PROJECTILES)
+			.build()
+			.register();
+
+	public static final BlockEntry<LightAPBCShellBlock> LIGHT_APBC_SHELL = REGISTRATE
+			.block("light_apbc_shell", LightAPBCShellBlock::new)
+			.transform(shell(MapColor.COLOR_YELLOW))
+			.transform(axeOrPickaxe())
+			.transform(CBCBuilderTransformers.projectile("projectile/light_apbc_shell"))
+			//.transform(CBCBuilderTransformers.safeNbt())
+			.loot(CBCBuilderTransformers.shellLoot())
+			.lang("Light APBC Shell")
+			.item(LightAPBCShellBlockItem::new)
 			.tag(CBCTags.CBCItemTags.BIG_CANNON_PROJECTILES)
 			.build()
 			.register();
