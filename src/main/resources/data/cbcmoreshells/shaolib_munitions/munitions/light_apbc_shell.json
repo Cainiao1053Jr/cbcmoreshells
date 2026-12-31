@@ -6,10 +6,10 @@
     "durability_mass": 5.0,
     "penetration": 2.0,
     "toughness": 1.0,
-    "deflection": 0.57
+    "deflection": 0.5
   },
   "runtime": {
-    "max_distance": 1350.0,
+    "max_distance": 1200.0,
     "terminal_ttl_ticks": 80,
     "detonation_ttl_ticks": 10
   },
@@ -35,7 +35,7 @@
     "cbc_projectile_effect_entity": "createbigcannons:ap_shell",
     "explosion": {
       "kind": "cbc_shell",
-      "power": 3.25,
+      "power": 3.0,
       "fire": false,
       "no_effects": false
     }
@@ -54,11 +54,11 @@
     "added_recoil": 1.0,
     "initial_velocity": 12.0,
     "projectile_spread": 8.0,
-    "minimum_spread": 0.4,
+    "minimum_spread": 0.2,
     "reload_time_coefficient": 1.25,
     "cooldown_reduction_rate": 2.0,
     "baseRecoil": 1.25,
-    "baseLifetime": 10
+    "baseLifetime": 20
   },
   "dual_impact": {
     "smash_toughness": 0.0,
@@ -67,6 +67,6 @@
     "high_penetration_mass_penalty_scale": 1.3,
     "penetration_mass_penalty_scale": 1.0,
     "bounce_mass_penalty_scale": 0.333,
-    "minDeflection": 0.46
+    "minDeflection": 0.259
   }
 }

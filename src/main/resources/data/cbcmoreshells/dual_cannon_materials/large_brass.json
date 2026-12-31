@@ -1,6 +1,6 @@
 {
   "minimum_velocity_per_barrel": 1.0,
-  "weight": 11.0,
+  "weight": 20.0,
   "max_safe_propellant_stress": 10,
   "failure_mode": "rupture",
   "connects_in_survival": true,
@@ -10,7 +10,7 @@
   "minimum_spread": 1.9,
   "spread_reduction_per_barrel": 2.5,
   "added_lifetime": 75.0,
-  "reload_time_modifier": 2.68,
+  "reload_time_modifier": 2.61,
   "durability_mass_modifier": 1.85,
   "barrel_gap": 1.0,
   "combat_command_cooldown": 2400,
